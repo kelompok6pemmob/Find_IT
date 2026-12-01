@@ -5,19 +5,26 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { getChatRoomsSaya, formatPhotoUrl } from '../services/finditService';
+import * as Notifications from 'expo-notifications';
+import { getChatRoomsSaya, formatPhotoUrl, hideChatRoom } from '../services/finditService';
 import SwipeTabWrapper from '../components/SwipeTabWrapper';
+import UserProfileAvatar from '../components/UserProfileAvatar';
 import { useTheme } from '../context/ThemeContext';
+import { showCustomAlert } from '../context/AlertContext';
+import { useUnread } from '../context/UnreadContext';
 
 const FILTER_TABS = ['Semua', 'Belum Dibaca', 'Klaim Aktif'];
+const POLL_MS = 2000; // inbox diperbarui maksimal tiap 2 detik
 
 export default function ChatListScreen({ navigation }) {
   const { isDark, colors } = useTheme();
+  const { refreshUnread } = useUnread();
   const [activeFilter, setActiveFilter] = useState('Semua');
   const [searchQuery, setSearchQuery] = useState('');
   const [chats, setChats] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [hidingRoomId, setHidingRoomId] = useState(null);
 
   const fetchChatRooms = async () => {
     try {
@@ -39,14 +46,54 @@ export default function ChatListScreen({ navigation }) {
     return unsubscribe;
   }, [navigation]);
 
+  // Inbox live: polling 2 detik + refresh instan saat push masuk
+  useEffect(() => {
+    const interval = setInterval(fetchChatRooms, POLL_MS);
+    const sub = Notifications.addNotificationReceivedListener(() => {
+      fetchChatRooms();
+    });
+    return () => {
+      clearInterval(interval);
+      sub.remove();
+    };
+  }, []);
+
   const onRefresh = () => { setRefreshing(true); fetchChatRooms(); };
 
-  const getInitials = (name) => {
-    if (!name) return 'U';
-    const parts = name.trim().split(' ');
-    return parts.length >= 2
-      ? (parts[0][0] + parts[1][0]).toUpperCase()
-      : parts[0][0].toUpperCase();
+  const handleHideChat = (item) => {
+    showCustomAlert({
+      title: 'Hapus Chat?',
+      message: 'Apakah Anda yakin ingin menghapus chat ini?',
+      type: 'warning',
+      buttons: [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Hapus',
+          style: 'destructive',
+          onPress: async () => {
+            setHidingRoomId(item.id_room);
+            try {
+              await hideChatRoom(item.id_room);
+              setChats((prev) => prev.filter((r) => r.id_room !== item.id_room));
+              refreshUnread();
+              showCustomAlert({
+                title: 'Chat Dihapus',
+                message: 'Percakapan disembunyikan dari daftar Anda. Riwayat tetap tersimpan untuk lawan bicara.',
+                type: 'success',
+              });
+            } catch (err) {
+              showCustomAlert({
+                title: 'Gagal Menghapus Chat',
+                message: err?.response?.data?.message || 'Terjadi kesalahan, coba lagi.',
+                type: 'error',
+              });
+            } finally {
+              setHidingRoomId(null);
+            }
+          },
+        },
+      ],
+    });
   };
 
   const formatTime = (timestamp) => {
@@ -72,10 +119,13 @@ export default function ChatListScreen({ navigation }) {
   const renderChatItem = ({ item }) => {
     const avatarUrl = formatPhotoUrl(item.foto_lawan);
     const itemPhotoUrl = formatPhotoUrl(item.foto_barang);
+    const isHiding = hidingRoomId === item.id_room;
     return (
       <TouchableOpacity
-        style={[styles.chatCard, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}
+        style={[styles.chatCard, isDark && { backgroundColor: colors.card, borderColor: colors.border }, isHiding && { opacity: 0.6 }]}
         activeOpacity={0.8}
+        disabled={isHiding}
+        onLongPress={() => handleHideChat(item)}
         onPress={() =>
           navigation.navigate('DirectChat', {
             id_room: item.id_room,
@@ -94,15 +144,7 @@ export default function ChatListScreen({ navigation }) {
         }
       >
         <View style={styles.avatarContainer}>
-          {avatarUrl ? (
-            <Image source={{ uri: avatarUrl }} style={styles.avatar} />
-          ) : (
-            <View style={[styles.initialAvatar, { backgroundColor: isDark ? '#1E3A8A' : '#DBEAFE' }]}>
-              <Text style={[styles.initialText, { color: isDark ? '#93C5FD' : '#1E40AF' }]}>
-                {getInitials(item.nama_lawan)}
-              </Text>
-            </View>
-          )}
+          <UserProfileAvatar uri={avatarUrl} name={item.nama_lawan} size={44} />
         </View>
         <View style={styles.chatDetails}>
           <View style={styles.nameRow}>
@@ -139,10 +181,14 @@ export default function ChatListScreen({ navigation }) {
             {item.pesan_terakhir || 'Belum ada pesan'}
           </Text>
         </View>
-        <Image
-          source={{ uri: itemPhotoUrl || 'https://via.placeholder.com/100?text=Barang' }}
-          style={styles.itemThumbnail}
-        />
+        {isHiding ? (
+          <ActivityIndicator size="small" color="#EF4444" style={{ width: 44, height: 44 }} />
+        ) : (
+          <Image
+            source={{ uri: itemPhotoUrl || 'https://via.placeholder.com/100?text=Barang' }}
+            style={styles.itemThumbnail}
+          />
+        )}
       </TouchableOpacity>
     );
   };
@@ -153,6 +199,9 @@ export default function ChatListScreen({ navigation }) {
       <SwipeTabWrapper onSwipeRight={() => navigation.navigate('HomeTab')} onSwipeLeft={() => navigation.navigate('SavedTab')}>
         <View style={[styles.header, isDark && { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
           <Text style={[styles.headerTitle, isDark && { color: colors.text }]}>Pesan</Text>
+          <Text style={[styles.headerHint, isDark && { color: colors.textSecondary }]}>
+            Tahan percakapan untuk menghapusnya dari daftar
+          </Text>
         </View>
         <View style={[styles.searchContainer, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}>
           <Ionicons name="search-outline" size={20} color="#94A3B8" style={styles.searchIcon} />
@@ -226,6 +275,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F8FAFC' },
   header: { paddingHorizontal: 20, paddingVertical: 14, backgroundColor: '#FFFFFF' },
   headerTitle: { fontSize: 22, fontWeight: '700', color: '#0F172A' },
+  headerHint: { fontSize: 11, color: '#94A3B8', marginTop: 2 },
   searchContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', marginHorizontal: 20, marginTop: 12, marginBottom: 12, paddingHorizontal: 14, borderRadius: 16, height: 48, borderWidth: 1, borderColor: '#F1F5F9' },
   searchIcon: { marginRight: 10 },
   searchInput: { flex: 1, fontSize: 14, color: '#0F172A' },

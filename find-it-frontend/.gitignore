@@ -42,3 +42,8 @@ yarn-error.*
 
 .env
 google-services.json
+
+
+*.log
+uploads/*
+!uploads/.gitkeep

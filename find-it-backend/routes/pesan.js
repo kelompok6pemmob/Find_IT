@@ -43,7 +43,7 @@ router.post('/room', async (req, res) => {
   } catch (e) { res.status(500).json({ message: e.message }); }
 });
 
-// GET /pesan/room/saya → daftar percakapan (inbox)
+// GET /pesan/room/saya → daftar percakapan (room yang saya sembunyikan tidak muncul)
 router.get('/room/saya', async (req, res) => {
   try {
     const me = req.user.id_user;
@@ -59,7 +59,8 @@ router.get('/room/saya', async (req, res) => {
        JOIN \`user\` u ON u.id_user = (CASE WHEN r.id_user1 = ? THEN r.id_user2 ELSE r.id_user1 END)
        JOIN barang b ON b.id_barang = r.id_barang
        LEFT JOIN foto_barang fb ON fb.id_barang = b.id_barang AND fb.is_utama = 1
-       WHERE r.id_user1 = ? OR r.id_user2 = ?
+       WHERE (r.id_user1 = ? AND r.hidden_by_user1 = 0)
+          OR (r.id_user2 = ? AND r.hidden_by_user2 = 0)
        ORDER BY r.waktu_pesan_terakhir DESC`,
       [me, me, me, me, me]);
     res.json(rows);
@@ -85,7 +86,7 @@ router.get('/room/:id_room', async (req, res) => {
   } catch (e) { res.status(500).json({ message: e.message }); }
 });
 
-// POST /pesan → kirim pesan teks/gambar ke room + notifikasi push
+// POST /pesan → kirim pesan; pesan baru memunculkan kembali room yang disembunyikan penerima
 router.post('/', upload.single('gambar'), async (req, res) => {
   try {
     const me = req.user.id_user;
@@ -100,7 +101,7 @@ router.post('/', upload.single('gambar'), async (req, res) => {
     let attachment_url = null;
     if (tipe === 'gambar') {
       if (!req.file) return res.status(400).json({ message: 'File gambar wajib untuk tipe gambar' });
-      attachment_url = `${req.protocol}://${req.get('host')}/uploads/${req.file.filename}`;
+      attachment_url = `/uploads/${req.file.filename}`;
     }
     const isi = isi_pesan || (tipe === 'gambar' ? '[Gambar]' : '');
     if (!isi) return res.status(400).json({ message: 'isi_pesan wajib diisi untuk teks' });
@@ -108,7 +109,12 @@ router.post('/', upload.single('gambar'), async (req, res) => {
     const [r] = await pool.query(
       'INSERT INTO pesan (id_room, id_pengirim, tipe_pesan, isi_pesan, attachment_url) VALUES (?, ?, ?, ?, ?)',
       [id_room, me, tipe, isi, attachment_url]);
-    await pool.query('UPDATE room_chat SET pesan_terakhir = ? WHERE id_room = ?', [isi, id_room]);
+
+    // Update pesan terakhir + reset hidden flag milik PENERIMA (lawan pengirim)
+    const colLawan = room.id_user1 === me ? 'hidden_by_user2' : 'hidden_by_user1';
+    await pool.query(
+      `UPDATE room_chat SET pesan_terakhir = ?, ${colLawan} = 0 WHERE id_room = ?`,
+      [isi, room.id_room]);
 
     const idLawan = room.id_user1 === me ? room.id_user2 : room.id_user1;
     await kirimNotifikasi({
@@ -131,6 +137,18 @@ router.patch('/room/:id_room/read', async (req, res) => {
       'UPDATE pesan SET read_at = NOW() WHERE id_room = ? AND id_pengirim != ? AND read_at IS NULL AND is_deleted = 0',
       [req.params.id_room, me]);
     res.json({ pesan_dibaca: r.affectedRows });
+  } catch (e) { res.status(500).json({ message: e.message }); }
+});
+
+// PATCH /pesan/room/:id_room/hide → sembunyikan percakapan hanya untuk saya
+router.patch('/room/:id_room/hide', async (req, res) => {
+  try {
+    const me = req.user.id_user;
+    const room = await ambilRoom(req.params.id_room, me);
+    if (!room) return res.status(404).json({ message: 'Room tidak ditemukan / bukan peserta' });
+    const col = room.id_user1 === me ? 'hidden_by_user1' : 'hidden_by_user2';
+    await pool.query(`UPDATE room_chat SET ${col} = 1 WHERE id_room = ?`, [room.id_room]);
+    res.json({ message: 'Percakapan disembunyikan dari daftar Anda' });
   } catch (e) { res.status(500).json({ message: e.message }); }
 });
 

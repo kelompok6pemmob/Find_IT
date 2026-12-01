@@ -1,14 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, StyleSheet, Image, TouchableOpacity, ScrollView,
-  StatusBar, ActivityIndicator, RefreshControl, Modal,
+  View, Text, StyleSheet, Image, TouchableOpacity, ScrollView, TextInput,
+  StatusBar, ActivityIndicator, RefreshControl, Modal, Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, Feather } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  getBarangSaya, getKlaimSaya, getKlaimMasuk, deleteBarangReport,
-  updateStatusBarang, formatPhotoUrl, formatKejadianDate,
-  getWaktuUpload, getPostUploadTimes,
+  getBarangSaya, getKlaimSaya, getKlaimMasuk, getBarangArsip, getKategori,
+  archiveBarang, updateBarang, getBarangDetail,
+  formatPhotoUrl, formatKejadianDate, getWaktuUpload, getPostUploadTimes,
 } from '../services/finditService';
 import { showCustomAlert } from '../context/AlertContext';
 import { useTheme } from '../context/ThemeContext';
@@ -36,26 +38,35 @@ export default function MyActivityScreen({ navigation }) {
   const [myPosts, setMyPosts] = useState([]);
   const [submittedClaims, setSubmittedClaims] = useState([]);
   const [incomingClaims, setIncomingClaims] = useState([]);
+  const [archivedPosts, setArchivedPosts] = useState([]);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [uploadMeta, setUploadMeta] = useState({});
+
   const [editingPost, setEditingPost] = useState(null);
-  const [selectedStatus, setSelectedStatus] = useState('Hilang');
-  const [savingStatus, setSavingStatus] = useState(false);
+  const [editForm, setEditForm] = useState({});
+  const [editFotoList, setEditFotoList] = useState([]);
+  const [kategoriList, setKategoriList] = useState([]);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [archiving, setArchiving] = useState(false);
 
   const fetchActivityData = async () => {
     try {
-      const [postsData, claimsData, incomingData, metaData] = await Promise.all([
+      const [postsData, claimsData, incomingData, metaData, arsipData, katData] = await Promise.all([
         getBarangSaya().catch(() => null),
         getKlaimSaya().catch(() => null),
         getKlaimMasuk().catch(() => null),
         getPostUploadTimes().catch(() => ({})),
+        getBarangArsip().catch(() => []),
+        getKategori().catch(() => []),
       ]);
       if (metaData) setUploadMeta(metaData);
       if (Array.isArray(postsData)) setMyPosts(postsData);
       if (Array.isArray(claimsData)) setSubmittedClaims(claimsData);
       if (Array.isArray(incomingData)) setIncomingClaims(incomingData);
+      if (Array.isArray(arsipData)) setArchivedPosts(arsipData);
+      if (Array.isArray(katData)) setKategoriList(katData);
     } catch (error) {
       console.log('Activity data error:', error?.message);
     } finally {
@@ -72,41 +83,125 @@ export default function MyActivityScreen({ navigation }) {
 
   const onRefresh = () => { setRefreshing(true); fetchActivityData(); };
 
-  const handleOpenEditModal = (item) => {
-    setEditingPost(item);
-    setSelectedStatus(item.status || 'Hilang');
-  };
-
-  const handleSaveStatus = async () => {
-    if (!editingPost) return;
-    setSavingStatus(true);
+  const handleOpenEditModal = async (item) => {
     try {
-      await updateStatusBarang(editingPost.id_barang, selectedStatus);
-      setMyPosts((prev) =>
-        prev.map((p) => p.id_barang === editingPost.id_barang ? { ...p, status: selectedStatus } : p)
-      );
-      setEditingPost(null);
-      showCustomAlert({ title: 'Status Diperbarui', message: `Status berhasil diubah menjadi "${selectedStatus}".`, type: 'success' });
-    } catch (error) {
-      showCustomAlert({ title: 'Gagal Memperbarui', message: error?.response?.data?.message || 'Terjadi kesalahan.', type: 'error' });
-    } finally {
-      setSavingStatus(false);
+      const detail = await getBarangDetail(item.id_barang);
+      setEditingPost(item);
+      setEditForm({
+        judul: item.judul,
+        deskripsi: item.deskripsi || '',
+        id_kategori: item.id_kategori,
+        lokasi: item.lokasi,
+        latitude: item.latitude || '',
+        longitude: item.longitude || '',
+        tanggal_kejadian: (item.tanggal_kejadian || '').split('T')[0],
+      });
+      const fotoList = (detail.foto || []).map(f => ({
+        id_foto: f.id_foto,
+        foto_url: f.foto_url,
+        is_new: false,
+        is_deleted: false,
+      }));
+      setEditFotoList(fotoList);
+    } catch (e) {
+      showCustomAlert({ title: 'Gagal Memuat Detail', message: e.message, type: 'error' });
     }
   };
 
-  const handleDeletePost = (id_barang, judul) => {
+  const handleAddFoto = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      quality: 0.8,
+    });
+    if (!result.canceled && result.assets?.[0]) {
+      const newFoto = {
+        id_foto: `new_${Date.now()}`,
+        foto_url: result.assets[0].uri,
+        is_new: true,
+        is_deleted: false,
+        asset: result.assets[0],
+      };
+      setEditFotoList(prev => [...prev, newFoto]);
+    }
+  };
+
+  const handleRemoveFoto = (id_foto) => {
+    setEditFotoList(prev => prev.map(f => f.id_foto === id_foto ? { ...f, is_deleted: true } : f));
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editForm.judul || !editForm.id_kategori || !editForm.lokasi || !editForm.tanggal_kejadian) {
+      showCustomAlert({ title: 'Form Belum Lengkap', message: 'judul, kategori, lokasi, tanggal wajib diisi', type: 'warning' });
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      const formData = new FormData();
+      formData.append('judul', editForm.judul);
+      formData.append('deskripsi', editForm.deskripsi || '');
+      formData.append('id_kategori', editForm.id_kategori);
+      formData.append('lokasi', editForm.lokasi);
+      formData.append('latitude', editForm.latitude || '');
+      formData.append('longitude', editForm.longitude || '');
+      formData.append('tanggal_kejadian', editForm.tanggal_kejadian);
+
+      const hapusIds = editFotoList.filter(f => f.is_deleted && !f.is_new).map(f => f.id_foto);
+      hapusIds.forEach(id => formData.append('hapus_foto_ids[]', id));
+
+      const newFotos = editFotoList.filter(f => f.is_new && !f.is_deleted);
+      newFotos.forEach((f, idx) => {
+        formData.append('foto_new', {
+          uri: Platform.OS === 'android' ? f.asset.uri : f.asset.uri.replace('file://', ''),
+          name: f.asset.fileName || `foto_${Date.now()}_${idx}.jpg`,
+          type: f.asset.mimeType || 'image/jpeg',
+        });
+      });
+
+      await updateBarang(editingPost.id_barang, formData);
+      
+      setMyPosts(prev => prev.map(p => p.id_barang === editingPost.id_barang ? {
+        ...p,
+        judul: editForm.judul,
+        deskripsi: editForm.deskripsi,
+        id_kategori: editForm.id_kategori,
+        lokasi: editForm.lokasi,
+        latitude: editForm.latitude,
+        longitude: editForm.longitude,
+        tanggal_kejadian: editForm.tanggal_kejadian,
+      } : p));
+
+      setEditingPost(null);
+      showCustomAlert({ title: 'Berhasil', message: 'Laporan berhasil diperbarui', type: 'success' });
+    } catch (error) {
+      showCustomAlert({ title: 'Gagal Memperbarui', message: error?.response?.data?.message || error.message, type: 'error' });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleArchive = (id_barang, judul) => {
     showCustomAlert({
-      title: 'Hapus Laporan?',
-      message: `Laporan "${judul}" akan dihapus permanen.`,
+      title: 'Arsipkan Laporan?',
+      message: `Laporan "${judul}" akan dipindahkan ke Arsip dan tidak muncul lagi di daftar ini.`,
       type: 'warning',
       buttons: [
         { text: 'Batal', style: 'cancel' },
         {
-          text: 'Ya, Hapus', style: 'destructive',
+          text: 'Ya, Arsipkan', style: 'destructive',
           onPress: async () => {
-            try { await deleteBarangReport(id_barang); } catch (err) {}
-            setMyPosts((prev) => prev.filter((p) => p.id_barang !== id_barang));
-            showCustomAlert({ title: 'Laporan Dihapus', message: 'Laporan berhasil dihapus.', type: 'info' });
+            setArchiving(true);
+            try {
+              await archiveBarang(id_barang, 'dihapus_pemilik');
+              setMyPosts(prev => prev.filter(p => p.id_barang !== id_barang));
+              showCustomAlert({ title: 'Berhasil', message: 'Laporan dipindahkan ke Arsip', type: 'success' });
+              fetchActivityData();
+            } catch (err) {
+              showCustomAlert({ title: 'Gagal Mengarsipkan', message: err?.response?.data?.message || err.message, type: 'error' });
+            } finally {
+              setArchiving(false);
+            }
           },
         },
       ],
@@ -137,7 +232,7 @@ export default function MyActivityScreen({ navigation }) {
     );
   }
 
-  return (
+    return (
     <SafeAreaView style={[styles.container, isDark && { backgroundColor: colors.background }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={isDark ? colors.card : '#FFFFFF'} />
 
@@ -150,7 +245,6 @@ export default function MyActivityScreen({ navigation }) {
       </View>
 
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
-        {/* Section 1: My Posts */}
         <View style={styles.sectionHeader}>
           <View>
             <Text style={[styles.sectionTitle, isDark && { color: colors.text }]}>Postingan Saya</Text>
@@ -167,7 +261,6 @@ export default function MyActivityScreen({ navigation }) {
           ) : (
             myPosts.map((item) => {
               const postStatus = getPostStatusBadge(item.status);
-              // ✅ FIX: Support foto_utama (schema baru) dan foto_url (legacy)
               const photoUrl = formatPhotoUrl(item.foto_utama || item.foto_url);
 
               return (
@@ -218,9 +311,16 @@ export default function MyActivityScreen({ navigation }) {
                     <TouchableOpacity style={styles.editButton} onPress={() => handleOpenEditModal(item)}>
                       <Feather name="edit-3" size={16} color="#047857" />
                     </TouchableOpacity>
-                    <TouchableOpacity style={styles.deleteButton} onPress={() => handleDeletePost(item.id_barang, item.judul)}>
-                      <Feather name="trash-2" size={16} color="#EF4444" />
-                    </TouchableOpacity>
+                    {item.status === 'Hilang' && (
+                      <TouchableOpacity style={styles.deleteButton} onPress={() => handleArchive(item.id_barang, item.judul)} disabled={archiving}>
+                        <Feather name="trash-2" size={16} color="#EF4444" />
+                      </TouchableOpacity>
+                    )}
+                    {item.status === 'Dikembalikan' && (
+                      <TouchableOpacity style={styles.archiveButton} onPress={() => handleArchive(item.id_barang, item.judul)} disabled={archiving}>
+                        <Ionicons name="archive-outline" size={16} color="#6B7280" />
+                      </TouchableOpacity>
+                    )}
                   </View>
                 </View>
               );
@@ -228,8 +328,26 @@ export default function MyActivityScreen({ navigation }) {
           )}
         </View>
 
-        {/* Section 2: Claim Activity Accordion */}
-        <TouchableOpacity style={styles.accordionHeader} onPress={() => setIsClaimAccordionOpen(!isClaimAccordionOpen)}>
+        <TouchableOpacity
+          style={[styles.arsipSection, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}
+          onPress={() => navigation.navigate('Arsip')}
+        >
+          <View style={styles.arsipLeft}>
+            <Ionicons name="archive-outline" size={24} color="#6B7280" />
+            <View>
+              <Text style={[styles.arsipTitle, isDark && { color: colors.text }]}>Arsip</Text>
+              <Text style={[styles.arsipSubtitle, isDark && { color: colors.textSecondary }]}>Laporan yang sudah diarsipkan</Text>
+            </View>
+          </View>
+          <View style={styles.arsipRight}>
+            <View style={styles.countBadge}>
+              <Text style={styles.countBadgeText}>{archivedPosts.length}</Text>
+            </View>
+            <Feather name="chevron-right" size={20} color="#6B7280" />
+          </View>
+        </TouchableOpacity>
+
+        <TouchableOpacity style={[styles.accordionHeader, isDark && { backgroundColor: colors.card, borderColor: colors.border }]} onPress={() => setIsClaimAccordionOpen(!isClaimAccordionOpen)}>
           <Text style={[styles.accordionTitle, isDark && { color: colors.text }]}>Aktivitas Klaim</Text>
           <Feather name={isClaimAccordionOpen ? 'chevron-up' : 'chevron-down'} size={22} color={isDark ? colors.text : '#0F172A'} />
         </TouchableOpacity>
@@ -266,7 +384,6 @@ export default function MyActivityScreen({ navigation }) {
               </View>
             </TouchableOpacity>
 
-            {/* TAB 1: SUBMITTED */}
             {activeClaimTab === 'SUBMITTED' && (
               <View style={styles.claimsSubmittedContainer}>
                 <View style={styles.subHeader}>
@@ -278,35 +395,23 @@ export default function MyActivityScreen({ navigation }) {
                     <Text style={styles.countBadgeText}>{submittedClaims.length}</Text>
                   </View>
                 </View>
-
                 {submittedClaims.length === 0 ? (
                   <Text style={[styles.emptyText, isDark && { color: colors.textSecondary }]}>Belum ada pengajuan klaim.</Text>
                 ) : (
                   submittedClaims.map((item) => {
                     const stepIndex = getStepIndex(item.status_klaim);
                     const isRejected = item.status_klaim === 'Ditolak';
-                    // ✅ FIX: pakai foto_utama, nama_pengunggah
                     const photoUrl = formatPhotoUrl(item.foto_utama || item.foto_url);
                     const namaPenemu = item.nama_pengunggah || item.nama_penemu || 'Pengguna';
-
                     return (
                       <TouchableOpacity
                         key={item.id_klaim}
                         style={[styles.claimCard, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}
                         onPress={() => {
-                          // Navigasi ke DirectChat butuh id_penerima = pemilik barang
                           navigation.navigate('DirectChat', {
-                            id_barang: item.id_barang,
-                            id_penerima: item.id_pengunggah,
+                            id_barang: item.id_barang, id_penerima: item.id_pengunggah,
                             nama_penerima: namaPenemu,
-                            item: {
-                              id_barang: item.id_barang,
-                              judul: item.judul,
-                              lokasi: item.lokasi,
-                              status: item.status_barang,
-                              foto_utama: item.foto_utama,
-                              nama_pengunggah: namaPenemu,
-                            },
+                            item: { id_barang: item.id_barang, judul: item.judul, lokasi: item.lokasi, status: item.status_barang, foto_utama: item.foto_utama, nama_pengunggah: namaPenemu },
                             role: 'claimer',
                             claimStatus: item.status_klaim === 'Diterima' || item.status_klaim === 'Disetujui' ? 'approved' : 'submitted',
                           });
@@ -319,12 +424,9 @@ export default function MyActivityScreen({ navigation }) {
                             <Text style={[styles.claimMeta, isDark && { color: colors.textSecondary }]}>Penemu: {namaPenemu}</Text>
                           </View>
                           <View style={[styles.statusBadgePill, { backgroundColor: isRejected ? '#FEE2E2' : '#FEF3C7' }]}>
-                            <Text style={[styles.statusBadgeText, { color: isRejected ? '#DC2626' : '#D97706' }]}>
-                              {item.status_klaim}
-                            </Text>
+                            <Text style={[styles.statusBadgeText, { color: isRejected ? '#DC2626' : '#D97706' }]}>{item.status_klaim}</Text>
                           </View>
                         </View>
-
                         <View style={styles.stepperContainer}>
                           <View style={styles.stepperTrack}>
                             <View style={[styles.stepBar, stepIndex >= 0 && (isRejected ? styles.stepBarRejected : styles.stepBarActive)]} />
@@ -339,9 +441,7 @@ export default function MyActivityScreen({ navigation }) {
                             <Text style={stepIndex >= 3 ? styles.stepLabelActive : styles.stepLabelInactive}>Selesai</Text>
                           </View>
                         </View>
-
                         <Text style={[styles.claimNoteText, isDark && { color: colors.textSecondary }]} numberOfLines={2}>{item.alasan_klaim}</Text>
-
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 8, gap: 4 }}>
                           <Text style={{ fontSize: 12, color: '#10B981', fontWeight: '600' }}>Buka Percakapan</Text>
                           <Feather name="chevron-right" size={14} color="#10B981" />
@@ -353,21 +453,18 @@ export default function MyActivityScreen({ navigation }) {
               </View>
             )}
 
-            {/* TAB 2: ACTION (klaim masuk butuh tindakan) */}
             {activeClaimTab === 'ACTION' && (
               <View style={styles.claimsActionContainer}>
                 <View style={styles.subHeaderAction}>
                   <Text style={[styles.subTitle, isDark && { color: colors.text }]}>{incomingClaims.length} klaim masuk butuh verifikasi</Text>
                   <Text style={[styles.subDescription, isDark && { color: colors.textSecondary }]}>Periksa identitas dan foto bukti pengklaim.</Text>
                 </View>
-
                 {incomingClaims.length === 0 ? (
                   <Text style={[styles.emptyText, isDark && { color: colors.textSecondary }]}>Tidak ada klaim masuk.</Text>
                 ) : (
                   incomingClaims.map((item) => (
                     <View key={item.id_klaim} style={[styles.actionCard, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}>
                       <View style={styles.itemHeaderRow}>
-                        {/* ✅ FIX: pakai foto_utama */}
                         <Image source={{ uri: formatPhotoUrl(item.foto_utama || item.foto_url) || 'https://via.placeholder.com/150' }} style={styles.actionImage} />
                         <View style={{ flex: 1 }}>
                           <Text style={[styles.actionItemTitle, isDark && { color: colors.text }]} numberOfLines={1}>{item.judul}</Text>
@@ -377,35 +474,18 @@ export default function MyActivityScreen({ navigation }) {
                           <Text style={styles.foundBadgeText}>{item.status_barang === 'Ditemukan' ? 'FOUND' : 'LOST'}</Text>
                         </View>
                       </View>
-
                       <View style={styles.claimerRow}>
                         <View>
                           <Text style={[styles.claimerName, isDark && { color: colors.text }]}>{item.nama_pengklaim}</Text>
-                          {/* ✅ FIX: pakai waktu_klaim (bukan tanggal_klaim) */}
-                          <Text style={[styles.claimerTime, isDark && { color: colors.textSecondary }]}>
-                            {formatDisplayDate(item.waktu_klaim || item.created_at)}
-                          </Text>
+                          <Text style={[styles.claimerTime, isDark && { color: colors.textSecondary }]}>{formatDisplayDate(item.waktu_klaim || item.created_at)}</Text>
                         </View>
                         <View style={styles.pendingYellowBadge}>
                           <Text style={styles.pendingYellowText}>{item.status_klaim}</Text>
                         </View>
                       </View>
-
-                      {/* ✅ FIX: kirim params yang benar ke ReviewClaim */}
                       <TouchableOpacity
                         style={styles.reviewButton}
-                        onPress={() =>
-                          navigation.navigate('ReviewClaim', {
-                            klaim: item,  // ✅ KEY = 'klaim' (sesuai ReviewClaimScreen)
-                            item: {
-                              id_barang: item.id_barang,
-                              judul: item.judul,
-                              lokasi: item.lokasi,
-                              foto_utama: item.foto_utama,
-                              status: item.status_barang,
-                            },
-                          })
-                        }
+                        onPress={() => navigation.navigate('ReviewClaim', { klaim: item, item: { id_barang: item.id_barang, judul: item.judul, lokasi: item.lokasi, foto_utama: item.foto_utama, status: item.status_barang } })}
                       >
                         <Text style={styles.reviewButtonText}>Tinjau & Verifikasi Klaim</Text>
                         <Ionicons name="chevron-forward" size={16} color="#FFFFFF" />
@@ -419,68 +499,103 @@ export default function MyActivityScreen({ navigation }) {
         )}
       </ScrollView>
 
-      {/* Modal Edit Status Postingan */}
-      <Modal visible={!!editingPost} transparent animationType="fade" onRequestClose={() => !savingStatus && setEditingPost(null)}>
+      <Modal visible={!!editingPost} transparent animationType="fade" onRequestClose={() => !savingEdit && setEditingPost(null)}>
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, isDark && { backgroundColor: colors.card }]}>
             <View style={styles.modalHeader}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.modalTitle}>Edit Status Postingan</Text>
-                <Text style={styles.modalSubtitle}>Perbarui status keberadaan barang</Text>
+                <Text style={[styles.modalTitle, isDark && { color: colors.text }]}>Edit Laporan</Text>
+                <Text style={[styles.modalSubtitle, isDark && { color: colors.textSecondary }]}>Perbarui informasi laporan</Text>
               </View>
-              <TouchableOpacity style={styles.modalCloseButton} onPress={() => !savingStatus && setEditingPost(null)}>
+              <TouchableOpacity style={styles.modalCloseButton} onPress={() => !savingEdit && setEditingPost(null)}>
                 <Ionicons name="close" size={20} color="#64748B" />
               </TouchableOpacity>
             </View>
 
-            {editingPost && (
-              <View style={styles.modalItemPreview}>
-                <Image source={{ uri: formatPhotoUrl(editingPost.foto_utama || editingPost.foto_url) || 'https://via.placeholder.com/100' }} style={styles.modalItemImage} />
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={styles.modalItemTitle} numberOfLines={1}>{editingPost.judul}</Text>
-                  <Text style={styles.modalItemMeta} numberOfLines={1}>{editingPost.lokasi}</Text>
-                  <Text style={styles.modalItemCurrentStatus}>Status saat ini: {editingPost.status}</Text>
-                </View>
-              </View>
-            )}
+            <ScrollView showsVerticalScrollIndicator={false} style={{ maxHeight: 400 }}>
+              <Text style={[styles.inputLabel, isDark && { color: colors.text }]}>Judul *</Text>
+              <TextInput
+                style={[styles.input, isDark && { backgroundColor: colors.background, borderColor: colors.border, color: colors.text }]}
+                value={editForm.judul || ''}
+                onChangeText={(val) => setEditForm(prev => ({ ...prev, judul: val }))}
+                placeholder="Judul laporan"
+                placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
+              />
 
-            <Text style={styles.optionsLabel}>Pilih Status Baru:</Text>
-            <View style={styles.statusOptionsList}>
-              {[
-                { value: 'Hilang', label: 'Hilang', desc: 'Barang masih belum ditemukan.', color: '#DC2626', bg: '#FEF2F2', border: '#FCA5A5' },
-                { value: 'Ditemukan', label: 'Ditemukan', desc: 'Barang telah diamankan.', color: '#2563EB', bg: '#EFF6FF', border: '#93C5FD' },
-                { value: 'Dikembalikan', label: 'Sudah Dikembalikan', desc: 'Barang sudah kembali ke pemilik.', color: '#047857', bg: '#ECFDF5', border: '#6EE7B7' },
-              ].map((opt) => {
-                const isSelected = selectedStatus === opt.value;
-                return (
-                  <TouchableOpacity
-                    key={opt.value}
-                    style={[styles.statusOptionCard, isSelected && { borderColor: opt.border, backgroundColor: opt.bg }]}
-                    onPress={() => setSelectedStatus(opt.value)}
-                  >
-                    <View style={[styles.radioDotOuter, isSelected && { borderColor: opt.color }]}>
-                      {isSelected && <View style={[styles.radioDotInner, { backgroundColor: opt.color }]} />}
-                    </View>
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text style={[styles.statusOptionLabel, isSelected && { color: opt.color, fontWeight: '700' }]}>{opt.label}</Text>
-                      <Text style={styles.statusOptionDesc}>{opt.desc}</Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+              <Text style={[styles.inputLabel, isDark && { color: colors.text }]}>Kategori *</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  {kategoriList.map(kat => (
+                    <TouchableOpacity
+                      key={kat.id_kategori}
+                      style={[styles.kategoriChip, editForm.id_kategori === kat.id_kategori && styles.kategoriChipActive]}
+                      onPress={() => setEditForm(prev => ({ ...prev, id_kategori: kat.id_kategori }))}
+                    >
+                      <Text style={[styles.kategoriChipText, editForm.id_kategori === kat.id_kategori && styles.kategoriChipTextActive]}>
+                        {kat.nama_kategori}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </ScrollView>
+
+              <Text style={[styles.inputLabel, isDark && { color: colors.text }]}>Lokasi *</Text>
+              <TextInput
+                style={[styles.input, isDark && { backgroundColor: colors.background, borderColor: colors.border, color: colors.text }]}
+                value={editForm.lokasi || ''}
+                onChangeText={(val) => setEditForm(prev => ({ ...prev, lokasi: val }))}
+                placeholder="Lokasi kejadian"
+                placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
+              />
+
+              <Text style={[styles.inputLabel, isDark && { color: colors.text }]}>Tanggal Kejadian * (YYYY-MM-DD)</Text>
+              <TextInput
+                style={[styles.input, isDark && { backgroundColor: colors.background, borderColor: colors.border, color: colors.text }]}
+                value={editForm.tanggal_kejadian || ''}
+                onChangeText={(val) => setEditForm(prev => ({ ...prev, tanggal_kejadian: val }))}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
+              />
+
+              <Text style={[styles.inputLabel, isDark && { color: colors.text }]}>Deskripsi</Text>
+              <TextInput
+                style={[styles.input, { height: 80 }, isDark && { backgroundColor: colors.background, borderColor: colors.border, color: colors.text }]}
+                value={editForm.deskripsi || ''}
+                onChangeText={(val) => setEditForm(prev => ({ ...prev, deskripsi: val }))}
+                placeholder="Deskripsi laporan"
+                placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
+                multiline
+                textAlignVertical="top"
+              />
+
+              <Text style={[styles.inputLabel, isDark && { color: colors.text }]}>Foto</Text>
+              <View style={styles.fotoGrid}>
+                {editFotoList.filter(f => !f.is_deleted).map(foto => (
+                  <View key={foto.id_foto} style={styles.fotoItem}>
+                    <Image source={{ uri: formatPhotoUrl(foto.foto_url) }} style={styles.fotoImage} />
+                    <TouchableOpacity style={styles.fotoRemoveBtn} onPress={() => handleRemoveFoto(foto.id_foto)}>
+                      <Ionicons name="close-circle" size={20} color="#EF4444" />
+                    </TouchableOpacity>
+                  </View>
+                ))}
+                <TouchableOpacity style={styles.fotoAddBtn} onPress={handleAddFoto}>
+                  <Ionicons name="add-circle-outline" size={32} color="#10B981" />
+                  <Text style={styles.fotoAddText}>Tambah</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
 
             <View style={styles.modalActionsRow}>
-              <TouchableOpacity style={styles.modalCancelButton} disabled={savingStatus} onPress={() => setEditingPost(null)}>
+              <TouchableOpacity style={styles.modalCancelButton} disabled={savingEdit} onPress={() => setEditingPost(null)}>
                 <Text style={styles.modalCancelButtonText}>Batal</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.modalSaveButton} disabled={savingStatus} onPress={handleSaveStatus}>
-                {savingStatus ? (
+              <TouchableOpacity style={styles.modalSaveButton} disabled={savingEdit} onPress={handleSaveEdit}>
+                {savingEdit ? (
                   <ActivityIndicator color="#FFFFFF" size="small" />
                 ) : (
                   <>
                     <Ionicons name="checkmark" size={18} color="#FFFFFF" />
-                    <Text style={styles.modalSaveButtonText}>Simpan Status</Text>
+                    <Text style={styles.modalSaveButtonText}>Simpan</Text>
                   </>
                 )}
               </TouchableOpacity>
@@ -530,6 +645,12 @@ const styles = StyleSheet.create({
   postActionsColumn: { gap: 8, marginLeft: 8 },
   editButton: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#ECFDF5', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#A7F3D0' },
   deleteButton: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#FEF2F2', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#FECACA' },
+  archiveButton: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#F3F4F6', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#D1D5DB' },
+  arsipSection: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: '#F1F5F9', marginTop: 16 },
+  arsipLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  arsipTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
+  arsipSubtitle: { fontSize: 12, color: '#64748B' },
+  arsipRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   accordionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FFFFFF', borderRadius: 16, paddingHorizontal: 16, paddingVertical: 14, borderWidth: 1, borderColor: '#F1F5F9', marginTop: 8 },
   accordionTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
   claimSectionContent: { gap: 12, marginTop: 4 },
@@ -584,18 +705,18 @@ const styles = StyleSheet.create({
   modalTitle: { fontSize: 18, fontWeight: '700', color: '#0F172A' },
   modalSubtitle: { fontSize: 12, color: '#64748B', marginTop: 2 },
   modalCloseButton: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center' },
-  modalItemPreview: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#F8FAFC', borderRadius: 14, padding: 10, gap: 10, borderWidth: 1, borderColor: '#E2E8F0' },
-  modalItemImage: { width: 50, height: 50, borderRadius: 10 },
-  modalItemTitle: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  modalItemMeta: { fontSize: 11, color: '#64748B' },
-  modalItemCurrentStatus: { fontSize: 11, color: '#10B981', fontWeight: '600' },
-  optionsLabel: { fontSize: 13, fontWeight: '700', color: '#334155' },
-  statusOptionsList: { gap: 10 },
-  statusOptionCard: { flexDirection: 'row', alignItems: 'center', padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF', gap: 12 },
-  radioDotOuter: { width: 20, height: 20, borderRadius: 10, borderWidth: 2, borderColor: '#CBD5E1', alignItems: 'center', justifyContent: 'center' },
-  radioDotInner: { width: 10, height: 10, borderRadius: 5 },
-  statusOptionLabel: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
-  statusOptionDesc: { fontSize: 11, color: '#64748B', lineHeight: 15 },
+  inputLabel: { fontSize: 13, fontWeight: '600', color: '#334155', marginBottom: 4 },
+  input: { borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, fontSize: 14, color: '#0F172A', marginBottom: 12, backgroundColor: '#FFFFFF' },
+  kategoriChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 16, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#E2E8F0' },
+  kategoriChipActive: { backgroundColor: '#10B981', borderColor: '#10B981' },
+  kategoriChipText: { fontSize: 12, color: '#64748B', fontWeight: '600' },
+  kategoriChipTextActive: { color: '#FFFFFF' },
+  fotoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 12 },
+  fotoItem: { position: 'relative', width: 80, height: 80 },
+  fotoImage: { width: 80, height: 80, borderRadius: 8 },
+  fotoRemoveBtn: { position: 'absolute', top: -6, right: -6, backgroundColor: '#FFFFFF', borderRadius: 10 },
+  fotoAddBtn: { width: 80, height: 80, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
+  fotoAddText: { fontSize: 10, color: '#10B981', marginTop: 2 },
   modalActionsRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
   modalCancelButton: { flex: 1, paddingVertical: 12, borderRadius: 999, backgroundColor: '#F1F5F9', alignItems: 'center', justifyContent: 'center' },
   modalCancelButtonText: { fontSize: 14, fontWeight: '600', color: '#64748B' },

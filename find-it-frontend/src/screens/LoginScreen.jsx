@@ -17,7 +17,7 @@ import { Ionicons, Feather } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { loginUser } from '../services/finditService';
-import { registerForPushNotifications } from '../services/notificationService';
+import { registerForPushNotifications, unregisterPushToken } from '../services/notificationService';
 import { showCustomAlert } from '../context/AlertContext';
 import { useTheme } from '../context/ThemeContext';
 
@@ -193,6 +193,7 @@ export default function LoginScreen({ navigation }) {
         vaultedProfile.foto_profil || null,
     };
 
+        try { await unregisterPushToken(); } catch (e) {}
     await AsyncStorage.setItem(
       'user_token',
       'dummy_bypass_token_123'

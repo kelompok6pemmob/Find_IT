@@ -1,21 +1,33 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, Image, TextInput, TouchableOpacity, ScrollView,
-  StatusBar, KeyboardAvoidingView, Platform, ActivityIndicator, Alert,
+  StatusBar, KeyboardAvoidingView, Platform, ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, Feather } from '@expo/vector-icons';
+import * as Notifications from 'expo-notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { showCustomAlert } from '../context/AlertContext';
 import { useTheme } from '../context/ThemeContext';
 import {
   openOrCreateRoom, getPesanByRoom, sendPesanKeRoom, sendPesanGambarKeRoom,
-  markRoomAsRead, formatPhotoUrl, formatKejadianDate, getWaktuUpload,
+  markRoomAsRead, getChatRoomsSaya, formatPhotoUrl,
 } from '../services/finditService';
+import UserProfileAvatar from '../components/UserProfileAvatar';
+import MessageStatusIcon from '../components/MessageStatusIcon';
+import { useUnread } from '../context/UnreadContext';
 import { pickImageWithActionSheet } from '../utils/pickImage';
+
+const POLL_MS = 2000; // pesan baru & perubahan read (centang biru) maksimal 2 detik
 
 export default function DirectChatScreen({ navigation, route }) {
   const { isDark, colors } = useTheme();
+  const { refreshUnread } = useUnread();
+
+  useEffect(() => {
+    return () => { refreshUnread(); };
+  }, [refreshUnread]);
+
   const {
     id_room: paramRoomId,
     id_barang: paramBarangId,
@@ -30,8 +42,10 @@ export default function DirectChatScreen({ navigation, route }) {
   const [message, setMessage] = useState('');
   const [messagesList, setMessagesList] = useState([]);
   const [roomData, setRoomData] = useState(null);
+  const [lawanInfo, setLawanInfo] = useState(null);
   const [loadingRoom, setLoadingRoom] = useState(!paramRoomId);
   const [sending, setSending] = useState(false);
+  const [optimisticMessages, setOptimisticMessages] = useState([]);
   const scrollViewRef = useRef();
 
   const activeItem = item || {
@@ -43,9 +57,23 @@ export default function DirectChatScreen({ navigation, route }) {
     nama_pengunggah: paramNamaPenerima,
   };
 
-  const recipientName = paramNamaPenerima || activeItem.nama_pengunggah || 'Pengguna';
+  const recipientName = paramNamaPenerima || lawanInfo?.nama || activeItem.nama_pengunggah || 'Pengguna';
 
-  // 1. Muat user login
+  useEffect(() => {
+    if (!idRoom) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const rooms = await getChatRoomsSaya();
+        const r = Array.isArray(rooms) ? rooms.find((x) => Number(x.id_room) === Number(idRoom)) : null;
+        if (mounted && r) {
+          setLawanInfo({ nama: r.nama_lawan, foto: formatPhotoUrl(r.foto_lawan) });
+        }
+      } catch (e) {}
+    })();
+    return () => { mounted = false; };
+  }, [idRoom]);
+
   useEffect(() => {
     const loadUser = async () => {
       try {
@@ -60,7 +88,6 @@ export default function DirectChatScreen({ navigation, route }) {
     loadUser();
   }, []);
 
-  // 2. Buka/buat room kalau belum punya idRoom
   useEffect(() => {
     if (idRoom || !paramBarangId || !paramPenerimaId) return;
     const initRoom = async () => {
@@ -76,7 +103,6 @@ export default function DirectChatScreen({ navigation, route }) {
     initRoom();
   }, [paramBarangId, paramPenerimaId, idRoom]);
 
-  // 3. Fetch pesan dalam room
   const fetchMessages = async () => {
     if (!idRoom) return;
     try {
@@ -85,25 +111,47 @@ export default function DirectChatScreen({ navigation, route }) {
         setMessagesList(res.pesan);
         setRoomData(res.room);
         markRoomAsRead(idRoom).catch(() => {});
+
+        // Sinkronisasi optimistic: hapus yang sudah masuk DB, PERTAHANKAN yang failed untuk retry
+        setOptimisticMessages((prev) =>
+          prev.filter((opt) => {
+            if (opt.status === 'failed') return true;
+            const match = res.pesan.find(db =>
+              db.id_pengirim === currentUserId &&
+              db.isi_pesan === opt.isi_pesan &&
+              Math.abs(new Date(db.sent_at) - new Date(opt.sent_at)) < 3000
+            );
+            return !match;
+          })
+        );
       }
     } catch (err) {
       console.log('Fetch messages error:', err?.message);
     }
   };
 
+  // Polling 2 detik: pesan baru & perubahan centang (abu -> biru) maksimal 2 detik
   useEffect(() => {
     if (!idRoom || !currentUserId) return;
     fetchMessages();
-    const interval = setInterval(fetchMessages, 4000);
+    const interval = setInterval(fetchMessages, POLL_MS);
     return () => clearInterval(interval);
   }, [idRoom, currentUserId]);
 
-  // Auto scroll ke bawah saat pesan baru
+  // Refresh INSTAN saat push masuk (tidak menunggu tick polling berikutnya)
   useEffect(() => {
-    if (messagesList.length > 0 && scrollViewRef.current) {
+    const sub = Notifications.addNotificationReceivedListener(() => {
+      fetchMessages();
+    });
+    return () => sub.remove();
+  }, [idRoom, currentUserId]);
+
+  useEffect(() => {
+    const totalMessages = messagesList.length + optimisticMessages.length;
+    if (totalMessages > 0 && scrollViewRef.current) {
       setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 100);
     }
-  }, [messagesList.length]);
+  }, [messagesList.length, optimisticMessages.length]);
 
   const handleSendMessage = async () => {
     if (!message.trim() || !idRoom || sending) return;
@@ -111,24 +159,52 @@ export default function DirectChatScreen({ navigation, route }) {
     setMessage('');
     setSending(true);
 
-    // Optimistic UI
     const tempId = `temp_${Date.now()}`;
-    setMessagesList((prev) => [
-      ...prev,
-      {
-        id_pesan: tempId, id_pengirim: currentUserId, tipe_pesan: 'teks',
-        isi_pesan: textToSend, sent_at: new Date().toISOString(), read_at: null,
-        is_deleted: 0, nama_pengirim: currentUserName, milik_saya: 1,
-      },
-    ]);
+    const optimisticMsg = {
+      id_pesan: tempId,
+      id_pengirim: currentUserId,
+      tipe_pesan: 'teks',
+      isi_pesan: textToSend,
+      sent_at: new Date().toISOString(),
+      read_at: null,
+      is_deleted: 0,
+      nama_pengirim: currentUserName,
+      milik_saya: 1,
+      status: 'pending',
+    };
+
+    setOptimisticMessages((prev) => [...prev, optimisticMsg]);
 
     try {
       await sendPesanKeRoom(idRoom, textToSend, 'teks');
       await fetchMessages();
     } catch (err) {
+      setOptimisticMessages((prev) =>
+        prev.map(m => m.id_pesan === tempId ? { ...m, status: 'failed' } : m)
+      );
       showCustomAlert({ title: 'Gagal Mengirim', message: 'Pesan belum terkirim. Periksa koneksi.', type: 'warning' });
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleRetryMessage = async (optimisticMsg) => {
+    setOptimisticMessages((prev) =>
+      prev.map(m => m.id_pesan === optimisticMsg.id_pesan ? { ...m, status: 'pending' } : m)
+    );
+
+    try {
+      if (optimisticMsg.tipe_pesan === 'teks') {
+        await sendPesanKeRoom(idRoom, optimisticMsg.isi_pesan, 'teks');
+      } else if (optimisticMsg.tipe_pesan === 'gambar' && optimisticMsg.attachment_url) {
+        await sendPesanGambarKeRoom(idRoom, { uri: optimisticMsg.attachment_url }, '');
+      }
+      await fetchMessages();
+    } catch (err) {
+      setOptimisticMessages((prev) =>
+        prev.map(m => m.id_pesan === optimisticMsg.id_pesan ? { ...m, status: 'failed' } : m)
+      );
+      showCustomAlert({ title: 'Gagal Mengirim', message: 'Pesan tetap belum terkirim.', type: 'warning' });
     }
   };
 
@@ -138,21 +214,27 @@ export default function DirectChatScreen({ navigation, route }) {
     if (!asset) return;
     setSending(true);
 
-    // Optimistic UI
     const tempId = `temp_img_${Date.now()}`;
-    setMessagesList((prev) => [
-      ...prev,
-      {
-        id_pesan: tempId, id_pengirim: currentUserId, tipe_pesan: 'gambar',
-        isi_pesan: '[Gambar]', attachment_url: asset.uri,
-        sent_at: new Date().toISOString(), milik_saya: 1,
-      },
-    ]);
+    const optimisticMsg = {
+      id_pesan: tempId,
+      id_pengirim: currentUserId,
+      tipe_pesan: 'gambar',
+      isi_pesan: '[Gambar]',
+      attachment_url: asset.uri,
+      sent_at: new Date().toISOString(),
+      milik_saya: 1,
+      status: 'pending',
+    };
+
+    setOptimisticMessages((prev) => [...prev, optimisticMsg]);
 
     try {
       await sendPesanGambarKeRoom(idRoom, asset, '');
       await fetchMessages();
     } catch (err) {
+      setOptimisticMessages((prev) =>
+        prev.map(m => m.id_pesan === tempId ? { ...m, status: 'failed' } : m)
+      );
       showCustomAlert({ title: 'Gagal Mengirim Gambar', message: err?.response?.data?.message || 'Gambar gagal dikirim.', type: 'warning' });
     } finally {
       setSending(false);
@@ -177,6 +259,18 @@ export default function DirectChatScreen({ navigation, route }) {
 
   const statusRoomAktif = roomData?.status_room === 'Aktif' || !roomData?.status_room;
 
+  const renderStatusIcon = (msg) => {
+    const isMe = msg.id_pengirim === currentUserId || msg.milik_saya === 1;
+    if (!isMe) return null;
+    if (msg.status) {
+      return <MessageStatusIcon status={msg.status} size={14} />;
+    }
+    if (msg.read_at) {
+      return <MessageStatusIcon status="read" size={14} />;
+    }
+    return <MessageStatusIcon status="sent" size={14} />;
+  };
+
   return (
     <SafeAreaView style={[styles.container, isDark && { backgroundColor: colors.background }]}>
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={isDark ? colors.card : '#FFFFFF'} />
@@ -186,10 +280,7 @@ export default function DirectChatScreen({ navigation, route }) {
             <Ionicons name="arrow-back" size={20} color={isDark ? colors.text : '#0F172A'} />
           </TouchableOpacity>
           <View style={styles.userProfile}>
-            <Image
-              source={{ uri: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=200' }}
-              style={styles.avatar}
-            />
+            <UserProfileAvatar uri={lawanInfo?.foto || null} name={recipientName} size={40} />
             <View>
               <Text style={[styles.userName, isDark && { color: colors.text }]}>{recipientName}</Text>
               <View style={styles.statusRow}>
@@ -205,7 +296,6 @@ export default function DirectChatScreen({ navigation, route }) {
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <ScrollView ref={scrollViewRef} showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
-          {/* Card Context Item */}
           <TouchableOpacity
             style={[styles.itemCard, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}
             activeOpacity={0.85}
@@ -224,7 +314,7 @@ export default function DirectChatScreen({ navigation, route }) {
             </View>
           </TouchableOpacity>
 
-          {messagesList.length === 0 ? (
+          {messagesList.length === 0 && optimisticMessages.length === 0 ? (
             <View style={styles.emptyChatBox}>
               <Ionicons name="chatbubbles-outline" size={36} color="#CBD5E1" />
               <Text style={[styles.emptyChatTitle, isDark && { color: colors.textSecondary }]}>Belum ada riwayat pesan</Text>
@@ -233,38 +323,67 @@ export default function DirectChatScreen({ navigation, route }) {
               </Text>
             </View>
           ) : (
-            messagesList.map((msg) => {
-              const isMe = msg.id_pengirim === currentUserId || msg.milik_saya === 1;
-              const isDeleted = msg.is_deleted === 1;
-              return (
-                <View
-                  key={msg.id_pesan}
-                  style={[styles.messageBubble, isMe ? styles.senderBubble : [styles.receiverBubble, isDark && { backgroundColor: colors.card, borderColor: colors.border }]]}
-                >
-                  {msg.tipe_pesan === 'gambar' && msg.attachment_url && !isDeleted && (
-                    <Image
-                      source={{ uri: formatPhotoUrl(msg.attachment_url) }}
-                      style={{ width: 200, height: 150, borderRadius: 10, marginBottom: 6 }}
-                      resizeMode="cover"
-                    />
-                  )}
-                  {isDeleted ? (
-                    <Text style={{ fontStyle: 'italic', color: '#94A3B8' }}>🚫 Pesan telah dihapus</Text>
-                  ) : (
-                    <Text style={isMe ? styles.senderText : [styles.receiverText, isDark && { color: colors.text }]}>
-                      {msg.isi_pesan}
-                    </Text>
-                  )}
-                  <View style={styles.timeCheckRow}>
-                    <Text style={isMe ? styles.senderTime : [styles.receiverTime, isDark && { color: colors.textSecondary }]}>
-                      {formatTime(msg.sent_at)}
-                    </Text>
-                    {isMe && msg.read_at && <Ionicons name="checkmark-done" size={14} color="#A7F3D0" />}
-                    {isMe && !msg.read_at && <Ionicons name="checkmark" size={14} color="#E6F4EA" />}
+            <>
+              {messagesList.map((msg) => {
+                const isMe = msg.id_pengirim === currentUserId || msg.milik_saya === 1;
+                const isDeleted = msg.is_deleted === 1;
+                return (
+                  <View
+                    key={msg.id_pesan}
+                    style={[styles.messageBubble, isMe ? styles.senderBubble : [styles.receiverBubble, isDark && { backgroundColor: colors.card, borderColor: colors.border }]]}
+                  >
+                    {msg.tipe_pesan === 'gambar' && msg.attachment_url && !isDeleted && (
+                      <Image
+                        source={{ uri: formatPhotoUrl(msg.attachment_url) }}
+                        style={{ width: 200, height: 150, borderRadius: 10, marginBottom: 6 }}
+                        resizeMode="cover"
+                      />
+                    )}
+                    {isDeleted ? (
+                      <Text style={{ fontStyle: 'italic', color: '#94A3B8' }}>🚫 Pesan telah dihapus</Text>
+                    ) : (
+                      <Text style={isMe ? styles.senderText : [styles.receiverText, isDark && { color: colors.text }]}>
+                        {msg.isi_pesan}
+                      </Text>
+                    )}
+                    <View style={styles.timeCheckRow}>
+                      <Text style={isMe ? styles.senderTime : [styles.receiverTime, isDark && { color: colors.textSecondary }]}>
+                        {formatTime(msg.sent_at)}
+                      </Text>
+                      {renderStatusIcon(msg)}
+                    </View>
                   </View>
-                </View>
-              );
-            })
+                );
+              })}
+
+              {optimisticMessages.map((msg) => {
+                return (
+                  <TouchableOpacity
+                    key={msg.id_pesan}
+                    style={[styles.messageBubble, styles.senderBubble]}
+                    activeOpacity={0.9}
+                    onPress={() => msg.status === 'failed' && handleRetryMessage(msg)}
+                    disabled={msg.status !== 'failed'}
+                  >
+                    {msg.tipe_pesan === 'gambar' && msg.attachment_url && (
+                      <Image
+                        source={{ uri: msg.attachment_url }}
+                        style={{ width: 200, height: 150, borderRadius: 10, marginBottom: 6, opacity: msg.status === 'failed' ? 0.5 : 1 }}
+                        resizeMode="cover"
+                      />
+                    )}
+                    <Text style={styles.senderText}>{msg.isi_pesan}</Text>
+                    <View style={styles.timeCheckRow}>
+                      <Text style={styles.senderTime}>{formatTime(msg.sent_at)}</Text>
+                      {renderStatusIcon(msg)}
+                      {msg.status === 'failed' && (
+                        <Text style={styles.retryText}>Coba lagi</Text>
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </>
           )}
         </ScrollView>
 
@@ -311,7 +430,6 @@ const styles = StyleSheet.create({
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   backButton: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#F8FAFC', alignItems: 'center', justifyContent: 'center' },
   userProfile: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  avatar: { width: 40, height: 40, borderRadius: 20 },
   userName: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
   statusRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   onlineDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#10B981' },
@@ -334,6 +452,7 @@ const styles = StyleSheet.create({
   timeCheckRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4, marginTop: 4 },
   senderTime: { fontSize: 10, color: '#E6F4EA' },
   receiverTime: { fontSize: 10, color: '#94A3B8' },
+  retryText: { fontSize: 10, color: '#FEF2F2', fontWeight: '600', textDecorationLine: 'underline' },
   bottomContainer: { backgroundColor: '#FFFFFF', borderTopWidth: 1, borderTopColor: '#F1F5F9', paddingHorizontal: 16, paddingVertical: 12 },
   disabledBar: { alignItems: 'center', paddingVertical: 8 },
   inputBar: { flexDirection: 'row', alignItems: 'center', gap: 8 },

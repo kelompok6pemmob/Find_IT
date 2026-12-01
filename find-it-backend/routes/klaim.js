@@ -7,10 +7,8 @@ import kirimNotifikasi from '../utils/kirimnotifikasi.js';
 
 const router = Router();
 router.use(authMiddleware);
-// CATATAN PRIVASI: nomor_telepon_jaminan bersifat WRITE-ONLY,
-// tidak pernah di-SELECT oleh endpoint mana pun sesuai keputusan kelompok.
 
-// POST /klaim → klaim laporan F1 maupun F2
+// POST /klaim
 router.post('/', upload.single('bukti'), async (req, res) => {
   try {
     const { id_barang, alasan_klaim, nomor_telepon_jaminan } = req.body;
@@ -49,7 +47,7 @@ router.post('/', upload.single('bukti'), async (req, res) => {
   } catch (e) { res.status(500).json({ message: e.message }); }
 });
 
-// GET /klaim/saya → laporan dilihat dari ARAH KLAIM (tanpa nomor telepon jaminan)
+// GET /klaim/saya
 router.get('/saya', async (req, res) => {
   try {
     const [rows] = await pool.query(
@@ -69,7 +67,7 @@ router.get('/saya', async (req, res) => {
   } catch (e) { res.status(500).json({ message: e.message }); }
 });
 
-// GET /klaim/masuk → klaim yang masuk ke laporan miliku (arah PELAPOR)
+// GET /klaim/masuk
 router.get('/masuk', async (req, res) => {
   try {
     const [rows] = await pool.query(
@@ -89,7 +87,43 @@ router.get('/masuk', async (req, res) => {
   } catch (e) { res.status(500).json({ message: e.message }); }
 });
 
-// PATCH /klaim/:id/status → terima/tolak (transaksi) + notifikasi ke pengklaim
+// GET /klaim/:id → detail satu klaim + konteks barang (untuk deep-link notifikasi)
+router.get('/:id', async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT k.id_klaim, k.id_barang, k.id_user, k.alasan_klaim, k.bukti_kepemilikan,
+              k.nomor_telepon_jaminan, k.status_klaim, k.created_at AS waktu_klaim,
+              b.judul, b.lokasi, b.status AS status_barang, b.id_user AS id_pelapor,
+              u.nama AS nama_pengklaim, u.foto_profil AS foto_pengklaim,
+              fb.foto_url AS foto_utama
+       FROM klaim k
+       JOIN barang b   ON b.id_barang = k.id_barang
+       JOIN \`user\` u ON u.id_user = k.id_user
+       LEFT JOIN foto_barang fb ON fb.id_barang = b.id_barang AND fb.is_utama = 1
+       WHERE k.id_klaim = ?`, [req.params.id]);
+    if (!rows.length) return res.status(404).json({ message: 'Klaim tidak ditemukan' });
+    const r = rows[0];
+    const me = req.user.id_user;
+    if (me !== r.id_user && me !== r.id_pelapor)
+      return res.status(403).json({ message: 'Tidak berhak mengakses klaim ini' });
+    const peran = me === r.id_pelapor ? 'pelapor' : 'pengklaim';
+    const klaim = {
+      id_klaim: r.id_klaim, id_barang: r.id_barang, id_user: r.id_user,
+      alasan_klaim: r.alasan_klaim, bukti_kepemilikan: r.bukti_kepemilikan,
+      status_klaim: r.status_klaim, waktu_klaim: r.waktu_klaim,
+      nama_pengklaim: r.nama_pengklaim, foto_pengklaim: r.foto_pengklaim,
+      nomor_telepon_jaminan:
+        peran === 'pelapor' && r.status_klaim === 'Diterima' ? r.nomor_telepon_jaminan : null,
+    };
+    const item = {
+      id_barang: r.id_barang, judul: r.judul, lokasi: r.lokasi,
+      status: r.status_barang, foto_utama: r.foto_utama, id_user: r.id_pelapor,
+    };
+    res.json({ peran, klaim, item });
+  } catch (e) { res.status(500).json({ message: e.message }); }
+});
+
+// PATCH /klaim/:id/status
 router.patch('/:id/status', async (req, res) => {
   const { status_klaim } = req.body;
   if (!['Diterima', 'Ditolak'].includes(status_klaim))

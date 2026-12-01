@@ -28,10 +28,35 @@ router.post('/token', async (req, res) => {
         'INSERT INTO user_device (id_user, expo_push_token, platform) VALUES (?, ?, ?)',
         [req.user.id_user, expo_push_token, platform]);
     }
+
+    // FIX BUG: satu token perangkat hanya boleh aktif untuk user yang terakhir login.
+    // Nonaktifkan baris user LAIN yang memakai token fisik yang sama (perangkat ini).
+    await pool.query(
+      'UPDATE user_device SET is_active = 0 WHERE expo_push_token = ? AND id_user <> ?',
+      [expo_push_token, req.user.id_user]);
+
     console.log(`✅ Token disimpan untuk user ${req.user.id_user}: ${expo_push_token.slice(0, 30)}...`);
     res.json({ message: 'Perangkat terdaftar' });
   } catch (e) {
     console.error('❌ Error simpan token:', e.message);
+    res.status(500).json({ message: e.message });
+  }
+});
+
+// POST /notifikasi/unregister → lepas token perangkat dari SEMUA akun (dipanggil saat logout/bypass)
+router.post('/unregister', async (req, res) => {
+  try {
+    const { expo_push_token } = req.body;
+    if (!expo_push_token || typeof expo_push_token !== 'string') {
+      return res.status(400).json({ message: 'expo_push_token wajib berupa string' });
+    }
+    const [r] = await pool.query(
+      'UPDATE user_device SET is_active = 0 WHERE id_user = ? OR expo_push_token = ?',
+      [req.user.id_user, expo_push_token]);
+    console.log(`🔕 Logout: semua baris user ${req.user.id_user} + token perangkat ini dinonaktifkan (${r.affectedRows} baris)`);
+    res.json({ message: 'Perangkat dilepas dari notifikasi', dinonaktifkan: r.affectedRows });
+  } catch (e) {
+    console.error('❌ Error unregister token:', e.message);
     res.status(500).json({ message: e.message });
   }
 });

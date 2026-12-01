@@ -11,6 +11,7 @@ import {
   getWaktuUpload, getPostUploadTimes, openOrCreateRoom,
 } from '../services/finditService';
 import { showCustomAlert } from '../context/AlertContext';
+import UserProfileAvatar from '../components/UserProfileAvatar';
 import { useTheme } from '../context/ThemeContext';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
@@ -289,9 +290,10 @@ export default function DetailItemScreen({ route, navigation }) {
       <SafeAreaView edges={['bottom']} style={[styles.bottomBarContainer, isDark && { backgroundColor: colors.card }]}>
         <View style={[styles.bottomBar, isDark && { backgroundColor: colors.card, borderTopColor: colors.border }]}>
           <View style={styles.userInfo}>
-            <Image
-              source={{ uri: (isOwner && currentUserPhoto) ? currentUserPhoto : 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?q=80&w=200' }}
-              style={styles.avatar}
+            <UserProfileAvatar
+              uri={isOwner ? currentUserPhoto : null}
+              name={isOwner && currentUserName ? currentUserName : (activeItem.nama_pengunggah || 'Pengguna')}
+              size={44}
             />
             <View>
               <Text style={[styles.userName, isDark && { color: colors.text }]}>
@@ -377,8 +379,6 @@ const styles = StyleSheet.create({
   specRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
   specLabel: { fontSize: 14, color: '#64748B' },
   specValue: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  infoBox: { flexDirection: 'row', backgroundColor: '#ECFDF5', borderRadius: 12, padding: 12, gap: 10, alignItems: 'center', marginBottom: 16 },
-  infoBoxText: { fontSize: 12, color: '#047857', flex: 1, lineHeight: 18 },
   pendingCountBadge: { backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
   pendingCountText: { fontSize: 11, fontWeight: '700', color: '#92400E' },
   klaimCard: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderRadius: 12, padding: 12, borderWidth: 1, borderColor: '#F1F5F9', marginBottom: 8, gap: 10, alignItems: 'center' },

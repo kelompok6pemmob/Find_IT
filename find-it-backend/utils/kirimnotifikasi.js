@@ -13,7 +13,14 @@ const kirimNotifikasi = async ({
     const [devices] = await pool.query(
       'SELECT expo_push_token FROM user_device WHERE id_user = ? AND is_active = 1', [id_user]);
     await Promise.all(devices.map((d) =>
-      sendPushNotification(d.expo_push_token, judul, pesan, { ...data, id_notifikasi: n.insertId })));
+      sendPushNotification(d.expo_push_token, judul, pesan, {
+        ...data,
+        id_notifikasi: n.insertId,
+        tipe,
+        id_barang,
+        id_klaim,
+        id_room,
+      })));
     return n.insertId;
   } catch (e) {
     console.error('kirimNotifikasi gagal:', e.message);

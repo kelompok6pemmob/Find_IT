@@ -102,7 +102,7 @@ router.get('/me', authMiddleware, async (req, res) => {
 router.patch('/profil', authMiddleware, upload.single('foto_profil'), async (req, res) => {
   try {
     const { nama, telepon, id_prodi } = req.body;
-    const foto = req.file ? `${req.protocol}://${req.get('host')}/uploads/${req.file.filename}` : null;
+    const foto = req.file ? `/uploads/${req.file.filename}` : null;
     if (id_prodi) {
       const [p] = await pool.query('SELECT id_prodi FROM prodi WHERE id_prodi = ?', [id_prodi]);
       if (!p.length) return res.status(400).json({ message: 'id_prodi tidak ditemukan' });

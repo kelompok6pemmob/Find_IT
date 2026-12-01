@@ -12,10 +12,12 @@ import {
 import { SafeAreaView } from'react-native-safe-area-context';
 import { Ionicons, Feather, Octicons } from'@expo/vector-icons';
 import AsyncStorage from'@react-native-async-storage/async-storage';
-import { formatPhotoUrl } from'../services/finditService';
+import { formatPhotoUrl } from '../services/finditService';
+import { unregisterPushToken } from '../services/notificationService';
 import { showCustomAlert } from'../context/AlertContext';
 import { useTheme } from'../context/ThemeContext';
-import SwipeTabWrapper from'../components/SwipeTabWrapper';
+import SwipeTabWrapper from '../components/SwipeTabWrapper';
+import UserProfileAvatar from '../components/UserProfileAvatar';
 
 const MENU_ITEMS = [
   { id:'1', title:'Aktivitas Saya', icon:'history', type:'Octicons', route:'MyActivity' },
@@ -87,6 +89,7 @@ export default function ProfileScreen({ navigation }) {
                 await AsyncStorage.setItem('user_profiles_vault', JSON.stringify(vault));
               }
             } catch (errVault) {}
+            try { await unregisterPushToken(); } catch (e) {}
             await AsyncStorage.removeItem('user_token');
             await AsyncStorage.removeItem('user_data');
             navigation.reset({
@@ -126,11 +129,10 @@ export default function ProfileScreen({ navigation }) {
       >
         {/* Profile Card */}
         <View style={[styles.profileCard, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Image
-            source={{
-              uri:
-                formatPhotoUrl(userData.foto_profil) ||'https://images.unsplash.com/photo-1494790108377-be9c29b29330?q=80&w=300&auto=format&fit=crop',
-            }}
+          <UserProfileAvatar
+            uri={formatPhotoUrl(userData.foto_profil)}
+            name={userData.nama}
+            size={80}
             style={styles.avatar}
           />
           <Text style={[styles.userName, isDark && { color: colors.text }]}>{userData.nama}</Text>
@@ -229,10 +231,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor:'#F1F5F9',
   },
-  avatar: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
+    avatar: {
     marginBottom: 12,
   },
   userName: {

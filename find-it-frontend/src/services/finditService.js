@@ -5,10 +5,29 @@ import API, { BASE_URL } from './api';
 export const formatPhotoUrl = (url) => {
   if (!url) return null;
   if (typeof url !== 'string') return null;
+  // URI lokal (kamera/galeri saat edit) — biarkan apa adanya
   if (url.startsWith('file:') || url.startsWith('content:') || url.startsWith('data:') || url.startsWith('blob:')) return url;
-  if (url.includes('localhost:3000')) return url.replace('http://localhost:3000', BASE_URL);
-  if (url.startsWith('http://') || url.startsWith('https://')) return url;
+  // URL absolute http(s): ekstrak path-nya, lalu tempel ke BASE_URL aktif.
+  // Ini menangani URL lama yang host-nya IP/network berbeda dari device saat ini.
+  if (url.startsWith('http://') || url.startsWith('https://')) {
+    // URL eksternal (Google, Unsplash, placeholder, dll) → biarkan
+    try {
+      const u = new URL(url);
+      const host = u.hostname.toLowerCase();
+      if (host !== 'localhost' && !/^(\d{1,3}\.){3}\d{1,3}$/.test(host)) {
+        // hostname bukan localhost & bukan IP numerik → URL eksternal
+        return url;
+      }
+      // Host lokal (IP/localhost) → rewrite ke BASE_URL aktif
+      const path = u.pathname + u.search;
+      return `${BASE_URL}${path.startsWith('/') ? '' : '/'}${path}`;
+    } catch {
+      return url;
+    }
+  }
+  // Relative path
   if (url.startsWith('/')) return `${BASE_URL}${url}`;
+  // Filename saja
   return `${BASE_URL}/${url}`;
 };
 
@@ -40,12 +59,11 @@ export const getPostUploadTimes = async () => {
   } catch (e) { return {}; }
 };
 
-// Helper waktu upload (FALLBACK KE created_at DARI BACKEND BARU)
 export const getWaktuUpload = (item, localMap = {}) => {
   if (!item) return '';
   let ts = null;
   if (item.id_barang && localMap && localMap[item.id_barang]) ts = new Date(localMap[item.id_barang]);
-  if (!ts && item.created_at) ts = new Date(item.created_at); // Schema Baru!
+  if (!ts && item.created_at) ts = new Date(item.created_at);
   
   if (!ts || isNaN(ts.getTime())) return formatKejadianDate(item.tanggal_kejadian || item.tanggal);
 
@@ -88,7 +106,6 @@ export const googleLogin = async (googleData) => {
   return res.data;
 };
 
-// BARU: Ambil profil lengkap (termasuk nama_fakultas & nama_prodi)
 export const getMyProfile = async () => {
   const res = await API.get('/auth/me');
   return res.data;
@@ -150,6 +167,30 @@ export const updateStatusBarang = async (idBarang, status) => {
   return res.data;
 };
 
+// SERVICE BARU: EDIT LAPORAN
+export const updateBarang = async (idBarang, formData) => {
+  const res = await API.patch(`/barang/${idBarang}`, formData, {
+    headers: { Accept: 'application/json' },
+    transformRequest: (data, headers) => {
+      if (headers) delete headers['Content-Type'];
+      return data;
+    },
+  });
+  return res.data;
+};
+
+// SERVICE BARU: ARSIP LAPORAN
+export const archiveBarang = async (idBarang, reason = 'dihapus_pemilik') => {
+  const res = await API.patch(`/barang/${idBarang}/archive`, { reason });
+  return res.data;
+};
+
+// SERVICE BARU: GET ARSIP
+export const getBarangArsip = async () => {
+  const res = await API.get('/barang/arsip');
+  return res.data;
+};
+
 // --- KLAIM SERVICES ---
 export const submitKlaim = async (formData) => {
   const res = await API.post('/klaim', formData, {
@@ -169,13 +210,17 @@ export const getKlaimMasuk = async () => {
   return res.data;
 };
 
+export const getKlaimDetail = async (idKlaim) => {
+  const res = await API.get(`/klaim/${idKlaim}`);
+  return res.data;
+};
+
 export const updateStatusKlaim = async (idKlaim, status_klaim) => {
   const res = await API.patch(`/klaim/${idKlaim}/status`, { status_klaim });
   return res.data;
 };
 
-// --- PESAN / CHAT SERVICES (DIREVISI KE ROOM_CHAT) ---
-// --- PESAN / CHAT SERVICES (BARU: BERBASIS ROOM) ---
+// --- PESAN / CHAT SERVICES ---
 export const getChatRoomsSaya = async () => {
   const res = await API.get('/pesan/room/saya');
   return res.data;
@@ -219,9 +264,21 @@ export const markRoomAsRead = async (idRoom) => {
   return res.data;
 };
 
-// --- NOTIFIKASI SERVICES (DIREVISI KE JWT) ---
+// REVISI #7: sembunyikan percakapan hanya untuk saya (soft-hide)
+export const hideChatRoom = async (idRoom) => {
+  const res = await API.patch(`/pesan/room/${idRoom}/hide`);
+  return res.data;
+};
+
+// --- NOTIFIKASI SERVICES ---
 export const saveExpoPushToken = async (expo_push_token, platform = 'Android') => {
   const res = await API.post('/notifikasi/token', { expo_push_token, platform });
+  return res.data;
+};
+
+// FIX BUG: lepas token perangkat dari notifikasi (dipanggil saat logout/bypass)
+export const unregisterExpoPushToken = async (expo_push_token) => {
+  const res = await API.post('/notifikasi/unregister', { expo_push_token });
   return res.data;
 };
 
@@ -239,7 +296,7 @@ export const markAllNotifikasiRead = async () => {
   const res = await API.patch('/notifikasi/read-all');
   return res.data;
 };
-// Update profil user ke backend (untuk sinkronisasi EditProfileScreen)
+
 export const updateMyProfile = async (formData) => {
   const res = await API.patch('/auth/profil', formData, {
     headers: { Accept: 'application/json' },
@@ -251,7 +308,6 @@ export const updateMyProfile = async (formData) => {
   return res.data;
 };
 
-// BARU: Kirim pesan gambar ke room (pakai FormData)
 export const sendPesanGambarKeRoom = async (idRoom, imageAsset, caption = '') => {
   const formData = new FormData();
   formData.append('id_room', String(idRoom));

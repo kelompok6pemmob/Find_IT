@@ -7,27 +7,20 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import SwipeTabWrapper from '../components/SwipeTabWrapper';
 import { showCustomAlert } from '../context/AlertContext';
 import { useTheme } from '../context/ThemeContext';
+import UserProfileAvatar from '../components/UserProfileAvatar';
+import { useUnread, formatBadge } from '../context/UnreadContext';
 
-// PERBAIKAN ID KATEGORI SESUAI find_it.sql
 const BASE_CATEGORIES = [
   { label: 'All', value: 'ALL', id_kategori: null },
   { label: 'Lost', value: 'Hilang', id_kategori: null },
   { label: 'Found', value: 'Ditemukan', id_kategori: null },
 ];
 
-const INITIAL_CATEGORIES = [
-  { label: 'All', value: 'ALL', id_kategori: null },
-  { label: 'Lost', value: 'Hilang', id_kategori: null },
-  { label: 'Found', value: 'Ditemukan', id_kategori: null },
-  { label: 'Elektronik', value: 'ALL', id_kategori: 1 },
-  { label: 'Dokumen', value: 'ALL', id_kategori: 4 }, // ID 4 = Dokumen dan Identitas
-  { label: 'Kunci', value: 'ALL', id_kategori: 6 },   // ID 6 = Kunci
-];
-
 export default function HomeScreen({ navigation }) {
   const { isDark, colors } = useTheme();
-  const [categories, setCategories] = useState(INITIAL_CATEGORIES);
-  const [activeCategory, setActiveCategory] = useState(INITIAL_CATEGORIES[0]);
+  const { unreadNotif, refreshUnread } = useUnread();
+  const [categories, setCategories] = useState(BASE_CATEGORIES);
+  const [activeCategory, setActiveCategory] = useState(BASE_CATEGORIES[0]);
   const [searchQuery, setSearchQuery] = useState('');
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -51,7 +44,10 @@ export default function HomeScreen({ navigation }) {
         setUploadMeta(meta);
       } catch (e) {}
     };
-    const unsubscribe = navigation.addListener('focus', loadUserData);
+    const unsubscribe = navigation.addListener('focus', () => {
+      loadUserData();
+      refreshUnread();
+    });
     loadUserData();
     return unsubscribe;
   }, [navigation]);
@@ -102,14 +98,16 @@ export default function HomeScreen({ navigation }) {
 
   const renderItemCard = ({ item }) => {
     const statusInfo = getStatusBadgeInfo(item.status);
-    // PERBAIKAN: Gunakan foto_utama (fallback ke foto_url jika ada)
     const imageUrl = formatPhotoUrl(item.foto_utama || item.foto_url);
     const isMyPost = Boolean(currentUserId && item.id_user && Number(item.id_user) === Number(currentUserId));
     const authorName = isMyPost && userName ? `${userName} (Saya)` : (item.nama_pengunggah || 'Mahasiswa');
 
     return (
       <TouchableOpacity
-        style={[styles.card, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}
+        style={[
+          styles.card,
+          isDark && { backgroundColor: colors.card, borderColor: colors.border },
+        ]}
         activeOpacity={0.9}
         onPress={() => navigation.navigate('DetailItem', { id_barang: item.id_barang, item: item })}
       >
@@ -123,22 +121,29 @@ export default function HomeScreen({ navigation }) {
           <Text style={[styles.cardTitle, isDark && { color: colors.text }]} numberOfLines={1}>{item.judul}</Text>
           <View style={styles.authorRow}>
             <Ionicons name="person-circle-outline" size={13} color={isDark ? '#34D399' : '#047857'} />
-            <Text style={[styles.authorText, isDark && { color: '#34D399' }]} numberOfLines={1}>{authorName}</Text>
+            <Text
+              style={[
+                styles.authorText,
+                isDark ? { color: '#34D399' } : { color: '#047857' },
+              ]}
+              numberOfLines={1}
+            >
+              {authorName}
+            </Text>
           </View>
           <View style={styles.infoRow}>
-            <Ionicons name="location-outline" size={13} color="#64748B" />
-            <Text style={styles.infoText} numberOfLines={1}>{item.lokasi}</Text>
+            <Ionicons name="location-outline" size={13} color={isDark ? '#94A3B8' : '#64748B'} />
+            <Text style={[styles.infoText, isDark && { color: colors.textSecondary }]} numberOfLines={1}>{item.lokasi}</Text>
           </View>
           <View style={styles.dateRow}>
             <Ionicons name="calendar-outline" size={12} color="#10B981" />
-            {/* PERBAIKAN: Gunakan tanggal_kejadian */}
-            <Text style={[styles.eventDateText, isDark && { color: colors.textSecondary }]} numberOfLines={1}>
+            <Text style={[styles.eventDateText, isDark && { color: colors.text }]} numberOfLines={1}>
               {statusInfo.eventLabel}: {formatKejadianDate(item.tanggal_kejadian || item.tanggal)}
             </Text>
           </View>
           <View style={styles.timeRow}>
-            <Ionicons name="time-outline" size={11} color="#94A3B8" />
-            <Text style={styles.timeText} numberOfLines={1}>Diposting {getWaktuUpload(item, uploadMeta)}</Text>
+            <Ionicons name="time-outline" size={11} color={isDark ? '#94A3B8' : '#94A3B8'} />
+            <Text style={[styles.timeText, isDark && { color: colors.textSecondary }]} numberOfLines={1}>Diposting {getWaktuUpload(item, uploadMeta)}</Text>
           </View>
         </View>
       </TouchableOpacity>
@@ -150,36 +155,98 @@ export default function HomeScreen({ navigation }) {
       <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={isDark ? colors.background : '#F8FAFC'} />
       <SwipeTabWrapper onSwipeLeft={() => navigation.navigate('ChatTab')}>
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}>
+          {/* Header */}
           <View style={styles.header}>
             <TouchableOpacity style={styles.userInfo} activeOpacity={0.8} onPress={() => navigation.navigate('ProfileTab')}>
-              <Image source={{ uri: userPhoto || 'https://images.unsplash.com/photo-1494790108377-be9c29b29330?q=80&w=200' }} style={styles.avatar} />
+              <UserProfileAvatar uri={userPhoto} name={userName} size={44} style={styles.avatar} />
               <View>
                 <Text style={[styles.greeting, isDark && { color: colors.textSecondary }]}>Selamat Datang!</Text>
                 <Text style={[styles.userName, isDark && { color: colors.text }]}>Hello, {userName}</Text>
               </View>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.notificationButton, isDark && { backgroundColor: colors.card, borderColor: colors.border }]} onPress={() => navigation.navigate('Notifications')}>
-              <Ionicons name="notifications-outline" size={22} color={isDark ? colors.text : '#0F172A'} />
+            <TouchableOpacity
+              style={[
+                styles.notificationButton,
+                isDark && { backgroundColor: colors.card, borderColor: colors.border },
+              ]}
+              onPress={() => navigation.navigate('Notifications')}
+            >
+            <Ionicons name="notifications-outline" size={22} color={isDark ? colors.text : '#0F172A'} />
+              {formatBadge(unreadNotif) && (
+                <View style={styles.notifBadge}>
+                  <Text style={styles.notifBadgeText}>{formatBadge(unreadNotif)}</Text>
+                </View>
+              )}
             </TouchableOpacity>
           </View>
-          <View style={[styles.searchContainer, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}>
-            <Ionicons name="search-outline" size={20} color="#94A3B8" style={styles.searchIcon} />
-            <TextInput placeholder="Search lost or found items..." placeholderTextColor="#94A3B8" style={[styles.searchInput, isDark && { color: colors.text }]} value={searchQuery} onChangeText={setSearchQuery} />
+
+          {/* Search */}
+          <View style={[
+            styles.searchContainer,
+            isDark && { backgroundColor: colors.card, borderColor: colors.border },
+          ]}>
+            <Ionicons name="search-outline" size={20} color={isDark ? '#94A3B8' : '#94A3B8'} style={styles.searchIcon} />
+            <TextInput
+              placeholder="Search lost or found items..."
+              placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
+              style={[styles.searchInput, isDark && { color: colors.text }]}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
           </View>
+
+          {/* Categories */}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryContainer}>
             {categories.map((cat, index) => {
               const isActive = activeCategory.label === cat.label;
               return (
-                <TouchableOpacity key={index} style={[styles.categoryChip, isDark && !isActive && { backgroundColor: colors.card, borderColor: colors.border }, isActive && styles.categoryChipActive]} onPress={() => setActiveCategory(cat)}>
-                  <Text style={[styles.categoryText, isDark && !isActive && { color: colors.textSecondary }, isActive && styles.categoryTextActive]}>{cat.label}</Text>
+                <TouchableOpacity
+                  key={index}
+                  style={[
+                    styles.categoryChip,
+                    isDark && !isActive && { backgroundColor: colors.card, borderColor: colors.border },
+                    isActive && styles.categoryChipActive,
+                  ]}
+                  onPress={() => setActiveCategory(cat)}
+                >
+                  <Text
+                    style={[
+                      styles.categoryText,
+                      isDark && !isActive && { color: colors.textSecondary },
+                      isActive && styles.categoryTextActive,
+                    ]}
+                  >
+                    {cat.label}
+                  </Text>
                 </TouchableOpacity>
               );
             })}
           </ScrollView>
+
+          {/* Grid */}
           {loading ? (
-            <View style={styles.loadingContainer}><ActivityIndicator size="large" color="#10B981" /></View>
+            <View style={styles.loadingContainer}>
+              <ActivityIndicator size="large" color="#10B981" />
+            </View>
           ) : (
-            <FlatList data={filteredItems} keyExtractor={(item) => item.id_barang.toString()} renderItem={renderItemCard} numColumns={2} scrollEnabled={false} columnWrapperStyle={styles.gridRow} contentContainerStyle={styles.gridContainer} ListEmptyComponent={<View style={styles.emptyContainer}><Text style={styles.emptyText}>Tidak ada barang ditemukan</Text></View>} />
+            <FlatList
+              data={filteredItems}
+              keyExtractor={(item) => item.id_barang.toString()}
+              renderItem={renderItemCard}
+              numColumns={2}
+              scrollEnabled={false}
+              columnWrapperStyle={styles.gridRow}
+              contentContainerStyle={styles.gridContainer}
+              ListEmptyComponent={
+                <View style={styles.emptyContainer}>
+                  <Ionicons name="search-outline" size={48} color={isDark ? '#475569' : '#94A3B8'} style={{ marginBottom: 12 }} />
+                  <Text style={[styles.emptyTitle, isDark && { color: colors.text }]}>Tidak ada barang ditemukan</Text>
+                  <Text style={[styles.emptyText, isDark && { color: colors.textSecondary }]}>
+                    Coba ubah filter atau kata kunci pencarian
+                  </Text>
+                </View>
+              }
+            />
           )}
         </ScrollView>
       </SwipeTabWrapper>
@@ -192,21 +259,43 @@ const styles = StyleSheet.create({
   scrollContent: { paddingBottom: 90 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, marginTop: 12, marginBottom: 20 },
   userInfo: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  avatar: { width: 44, height: 44, borderRadius: 22 },
+  avatar: {},
   greeting: { fontSize: 12, color: '#64748B' },
   userName: { fontSize: 16, fontWeight: '700', color: '#0F172A' },
-  notificationButton: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#F1F5F9' },
-  searchContainer: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF', marginHorizontal: 20, paddingHorizontal: 14, borderRadius: 16, height: 50, marginBottom: 16, borderWidth: 1, borderColor: '#F1F5F9' },
+    notificationButton: {
+    width: 44, height: 44, borderRadius: 22,
+    backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center',
+    borderWidth: 1, borderColor: '#F1F5F9',
+  },
+  notifBadge: {
+    position: 'absolute', top: -4, right: -4,
+    backgroundColor: '#EF4444', borderRadius: 10,
+    minWidth: 20, height: 20, paddingHorizontal: 5,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 2, borderColor: '#FFFFFF',
+  },
+  notifBadgeText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700' },
+  searchContainer: {
+    flexDirection: 'row', alignItems: 'center', backgroundColor: '#FFFFFF',
+    marginHorizontal: 20, paddingHorizontal: 14, borderRadius: 16, height: 50,
+    marginBottom: 16, borderWidth: 1, borderColor: '#F1F5F9',
+  },
   searchIcon: { marginRight: 10 },
   searchInput: { flex: 1, fontSize: 14, color: '#0F172A' },
   categoryContainer: { paddingHorizontal: 20, gap: 10, marginBottom: 20 },
-  categoryChip: { paddingHorizontal: 18, paddingVertical: 10, borderRadius: 999, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0' },
+  categoryChip: {
+    paddingHorizontal: 18, paddingVertical: 10, borderRadius: 999,
+    backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0',
+  },
   categoryChipActive: { backgroundColor: '#10B981', borderColor: '#10B981' },
   categoryText: { fontSize: 14, fontWeight: '500', color: '#64748B' },
   categoryTextActive: { color: '#FFFFFF', fontWeight: '600' },
   gridContainer: { paddingHorizontal: 20 },
   gridRow: { justifyContent: 'space-between', marginBottom: 16 },
-  card: { width: '48%', backgroundColor: '#FFFFFF', borderRadius: 18, overflow: 'hidden', borderWidth: 1, borderColor: '#F1F5F9' },
+  card: {
+    width: '48%', backgroundColor: '#FFFFFF', borderRadius: 18, overflow: 'hidden',
+    borderWidth: 1, borderColor: '#F1F5F9',
+  },
   imageContainer: { position: 'relative', width: '100%', height: 130 },
   cardImage: { width: '100%', height: '100%' },
   badge: { position: 'absolute', top: 10, left: 10, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 },
@@ -225,6 +314,7 @@ const styles = StyleSheet.create({
   timeRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
   timeText: { fontSize: 10, color: '#94A3B8' },
   loadingContainer: { paddingVertical: 40, alignItems: 'center' },
-  emptyContainer: { paddingVertical: 40, alignItems: 'center' },
-  emptyText: { fontSize: 14, color: '#94A3B8' },
+  emptyContainer: { paddingVertical: 60, alignItems: 'center', paddingHorizontal: 32 },
+  emptyTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A', marginBottom: 4, textAlign: 'center' },
+  emptyText: { fontSize: 13, color: '#94A3B8', textAlign: 'center', lineHeight: 18 },
 });

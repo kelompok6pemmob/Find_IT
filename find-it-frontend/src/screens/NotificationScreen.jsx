@@ -5,9 +5,9 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, Feather } from '@expo/vector-icons';
-import {
-  getNotifikasi, markNotifikasiRead, markAllNotifikasiRead,
-} from '../services/finditService';
+import { getNotifikasi, markNotifikasiRead, markAllNotifikasiRead } from '../services/finditService';
+import { navigateFromNotificationData } from '../services/notificationNavigation';
+import { useUnread } from '../context/UnreadContext';
 import { useTheme } from '../context/ThemeContext';
 import { showCustomAlert } from '../context/AlertContext';
 
@@ -15,6 +15,7 @@ const TABS = ['Semua', 'Klaim', 'Pesan', 'Sistem'];
 
 export default function NotificationScreen({ navigation }) {
   const { isDark, colors } = useTheme();
+  const { refreshUnread } = useUnread();
   const [activeTab, setActiveTab] = useState('Semua');
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -31,7 +32,6 @@ export default function NotificationScreen({ navigation }) {
         setNotifications([]);
       }
     } catch (e) {
-      console.log('Error fetch notif:', e?.message);
       setNotifications([]);
     } finally {
       setLoading(false);
@@ -42,8 +42,11 @@ export default function NotificationScreen({ navigation }) {
   useEffect(() => {
     const unsubscribe = navigation.addListener('focus', fetchNotifikasi);
     fetchNotifikasi();
-    return unsubscribe;
-  }, [navigation]);
+    return () => {
+      unsubscribe();
+      refreshUnread();
+    };
+  }, [navigation, refreshUnread]);
 
   const onRefresh = () => { setRefreshing(true); fetchNotifikasi(); };
 
@@ -52,6 +55,7 @@ export default function NotificationScreen({ navigation }) {
       await markAllNotifikasiRead();
       setNotifications((prev) => prev.map((n) => ({ ...n, is_read: 1 })));
       setUnreadCount(0);
+      refreshUnread();
       showCustomAlert({ title: 'Selesai', message: 'Semua notifikasi ditandai telah dibaca.', type: 'success' });
     } catch (e) {}
   };
@@ -62,18 +66,16 @@ export default function NotificationScreen({ navigation }) {
         await markNotifikasiRead(item.id_notifikasi);
         setNotifications((prev) => prev.map((n) => n.id_notifikasi === item.id_notifikasi ? { ...n, is_read: 1 } : n));
         setUnreadCount((c) => Math.max(0, c - 1));
+        refreshUnread();
       } catch (e) {}
     }
-
-    if (item.tipe === 'chat' && item.id_room) {
-      navigation.navigate('DirectChat', { id_room: item.id_room, id_barang: item.id_barang });
-    } else if (item.tipe === 'klaim' && item.id_klaim) {
-      navigation.navigate('MyActivity');
-    } else if (item.tipe === 'klaim' && item.id_barang) {
-      navigation.navigate('DetailItem', { id_barang: item.id_barang });
-    } else {
-      navigation.navigate('MyActivity');
-    }
+    navigateFromNotificationData({
+      id_notifikasi: item.id_notifikasi,
+      tipe: item.tipe,
+      id_room: item.id_room,
+      id_klaim: item.id_klaim,
+      id_barang: item.id_barang,
+    });
   };
 
   const formatTime = (timestamp) => {
@@ -81,8 +83,7 @@ export default function NotificationScreen({ navigation }) {
     const d = new Date(timestamp);
     if (isNaN(d.getTime())) return '';
     const now = new Date();
-    const diffMs = now.getTime() - d.getTime();
-    const diffMins = Math.floor(diffMs / 60000);
+    const diffMins = Math.floor((now.getTime() - d.getTime()) / 60000);
     const diffHours = Math.floor(diffMins / 60);
     if (diffMins < 1) return 'Baru saja';
     if (diffMins < 60) return `${diffMins} menit lalu`;
@@ -186,16 +187,13 @@ export default function NotificationScreen({ navigation }) {
                   {renderIcon(item.tipe)}
                   <View style={styles.textContent}>
                     <View style={styles.titleRow}>
-                      <Text style={[styles.titleText, isDark && { color: colors.text }]} numberOfLines={1}>
-                        {item.judul}
-                      </Text>
+                      <Text style={[styles.titleText, isDark && { color: colors.text }]} numberOfLines={1}>{item.judul}</Text>
                       {!item.is_read && <View style={styles.unreadDot} />}
                     </View>
-                    <Text style={[styles.descriptionText, isDark && { color: colors.textSecondary }]} numberOfLines={2}>
-                      {item.pesan}
-                    </Text>
+                    <Text style={[styles.descriptionText, isDark && { color: colors.textSecondary }]} numberOfLines={2}>{item.pesan}</Text>
                     <Text style={[styles.timeText, isDark && { color: colors.textSecondary }]}>{formatTime(item.created_at)}</Text>
                   </View>
+                  <Ionicons name="chevron-forward" size={16} color={isDark ? '#475569' : '#CBD5E1'} style={{ alignSelf: 'center' }} />
                 </TouchableOpacity>
               ))
             )}

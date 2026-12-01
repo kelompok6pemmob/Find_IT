@@ -23,9 +23,15 @@ const getDefaultDate = () => {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 };
 
-export default function CreateReportScreen({ navigation }) {
+export default function CreateReportScreen({ route, navigation }) {
   const { isDark, colors } = useTheme();
-  const [reportType, setReportType] = useState('LOST');
+  const [reportType, setReportType] = useState(route?.params?.initialType === 'FOUND' ? 'FOUND' : 'LOST');
+
+  // Sync jenis laporan jika layar dibuka ulang dari popup "+" dengan pilihan berbeda
+  useEffect(() => {
+    const t = route?.params?.initialType;
+    if (t === 'FOUND' || t === 'LOST') setReportType(t);
+  }, [route?.params?.initialType]);
   const [itemName, setItemName] = useState('');
   const [selectedCategory, setSelectedCategory] = useState(DEFAULT_CATEGORIES[0]);
   const [location, setLocation] = useState('');
