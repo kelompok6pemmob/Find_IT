@@ -327,3 +327,42 @@ export const sendPesanGambarKeRoom = async (idRoom, imageAsset, caption = '') =>
   });
   return res.data;
 };
+// --- SERAH TERIMA (REVISI #6) ---
+export const getKlaimSerahTerimaByBarang = async (idBarang) => {
+  const res = await API.get(`/klaim/barang/${idBarang}/serah-terima`);
+  return res.data;
+};
+
+export const uploadBuktiSerahTerima = async (idKlaim, formData) => {
+  const res = await API.post(`/klaim/${idKlaim}/bukti-serah-terima`, formData, {
+    headers: { Accept: 'application/json' },
+    transformRequest: (data, headers) => { if (headers) delete headers['Content-Type']; return data; },
+  });
+  return res.data;
+};
+
+export const selesaikanKlaim = async (idKlaim) => {
+  const res = await API.patch(`/klaim/${idKlaim}/selesai`);
+  return res.data;
+};
+
+// --- SIMPANAN / BOOKMARK (SINKRONISASI SAVED) ---
+export const getSavedItems = async () => {
+  const res = await API.get('/saved');
+  return res.data;
+};
+
+export const checkSavedItem = async (idBarang) => {
+  const res = await API.get(`/saved/check/${idBarang}`);
+  return res.data;
+};
+
+export const saveItem = async (idBarang) => {
+  const res = await API.post(`/saved/${idBarang}`);
+  return res.data;
+};
+
+export const unsaveItem = async (idBarang) => {
+  const res = await API.delete(`/saved/${idBarang}`);
+  return res.data;
+};

@@ -24,7 +24,54 @@ export default function ClaimFormScreen({ route, navigation }) {
   const [description, setDescription] = useState('');
   const [selectedProofImage, setSelectedProofImage] = useState(null);
   const [nomorJaminan, setNomorJaminan] = useState('');
+  const [nomorError, setNomorError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+
+  // ============ VALIDASI NOMOR TELEPON (REVISI #4) ============
+  // Konversi +62/62 di awal menjadi 0, hanya izinkan digit
+  const formatNomorIndonesia = (raw) => {
+    if (!raw) return '';
+    let cleaned = raw.replace(/[^\d+]/g, ''); // hanya digit dan +
+    // Normalisasi awalan internasional
+    if (cleaned.startsWith('+62')) cleaned = '0' + cleaned.slice(3);
+    else if (cleaned.startsWith('62') && cleaned.length > 5) cleaned = '0' + cleaned.slice(2);
+    // Pastikan hanya digit tersisa setelah konversi
+    cleaned = cleaned.replace(/\D/g, '');
+    // Batasi maks 15 digit
+    return cleaned.slice(0, 15);
+  };
+
+  // Deteksi anomali nomor Indonesia
+  const validasiNomor = (nomor) => {
+    if (!nomor) return 'Nomor telepon wajib diisi';
+    if (nomor.length < 8) return 'Nomor terlalu pendek (minimal 8 digit)';
+    if (nomor.length > 15) return 'Nomor terlalu panjang (maksimal 15 digit)';
+    // Cek pola berulang (misal 08111111111)
+    if (/^(\d)\1+$/.test(nomor)) return 'Pola nomor tidak valid (angka berulang)';
+    // Cek 5 digit terakhir identik (misal 0812-33333)
+    if (/(\d)\1{4,}$/.test(nomor)) return 'Pola nomor tidak valid (digit berulang)';
+    // Awalan harus 0 (setelah konversi)
+    if (!nomor.startsWith('0')) return 'Nomor harus diawali dengan 0';
+    // Prefix operator valid di Indonesia (08xx, 02xx, dll)
+    if (nomor.startsWith('0') && nomor.length >= 4) {
+      const prefix2 = nomor.slice(0, 4);
+      const validPrefixes = ['0811', '0812', '0813', '0814', '0815', '0816', '0817', '0818', '0819', '0821', '0822', '0823', '0838', '0852', '0853', '0855', '0856', '0857', '0858', '0877', '0878', '0879', '0881', '0882', '0883', '0884', '0885', '0886', '0887', '0888', '0889', '0895', '0896', '0897', '0898', '0899', '021', '022', '0231', '024', '0251', '0274', '031', '0341', '0361'];
+      const isValid = validPrefixes.some((p) => nomor.startsWith(p));
+      if (!isValid) return 'Awalan nomor tidak dikenali (cek kembali)';
+    }
+    return '';
+  };
+
+  const handleNomorChange = (raw) => {
+    const formatted = formatNomorIndonesia(raw);
+    setNomorJaminan(formatted);
+    // Validasi real-time hanya jika sudah ada input
+    if (formatted) {
+      setNomorError(validasiNomor(formatted));
+    } else {
+      setNomorError('');
+    }
+  };
 
   // REVISI: pakai ActionSheet (Kamera / Galeri / Hapus)
   const handlePickProofImage = async () => {
@@ -40,13 +87,11 @@ export default function ClaimFormScreen({ route, navigation }) {
       showCustomAlert({ title: 'Keterangan Wajib Diisi', message: 'Mohon tuliskan ciri khas barang atau alasan kepemilikan.', type: 'warning' });
       return;
     }
-    // ✅ BUG FIX: Validasi nomor jaminan
-    if (!nomorJaminan.trim()) {
-      showCustomAlert({ title: 'Nomor Jaminan Wajib', message: 'Cantumkan nomor telepon jaminan agar klaimmu diproses.', type: 'warning' });
-      return;
-    }
-    if (!/^[0-9+ -]{8,20}$/.test(nomorJaminan.trim())) {
-      showCustomAlert({ title: 'Nomor Tidak Valid', message: 'Nomor telepon jaminan harus 8-20 karakter angka.', type: 'warning' });
+    // Validasi final nomor telepon
+    const nomorErr = validasiNomor(nomorJaminan);
+    if (nomorErr) {
+      setNomorError(nomorErr);
+      showCustomAlert({ title: 'Nomor Telepon Belum Valid', message: nomorErr, type: 'warning' });
       return;
     }
 
@@ -165,13 +210,20 @@ export default function ClaimFormScreen({ route, navigation }) {
                 Nomor Telepon Jaminan <Text style={styles.asterisk}>*</Text>
               </Text>
               <TextInput
-                style={[styles.input, isDark && { backgroundColor: colors.card, borderColor: colors.border, color: colors.text }]}
+                style={[
+                  styles.input,
+                  isDark && { backgroundColor: colors.card, borderColor: nomorError ? '#EF4444' : colors.border, color: colors.text },
+                  nomorError ? { borderColor: '#EF4444' } : null,
+                ]}
                 placeholder="081234567890 (tidak ditampilkan publik)"
-                placeholderTextColor="#94A3B8" keyboardType="phone-pad" maxLength={20}
-                value={nomorJaminan} onChangeText={setNomorJaminan}
+                placeholderTextColor="#94A3B8"
+                keyboardType="number-pad"
+                maxLength={15}
+                value={nomorJaminan}
+                onChangeText={handleNomorChange}
               />
-              <Text style={{ fontSize: 11, color: '#94A3B8', marginTop: 4 }}>
-                Hanya disimpan sebagai jaminan klaim, tidak ditampilkan ke pengguna lain.
+              <Text style={{ fontSize: 11, color: nomorError ? '#EF4444' : '#94A3B8', marginTop: 4 }}>
+                {nomorError || 'Hanya disimpan sebagai jaminan klaim, tidak ditampilkan ke pengguna lain. Maksimal 15 digit.'}
               </Text>
             </View>
 

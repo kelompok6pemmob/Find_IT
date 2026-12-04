@@ -216,12 +216,19 @@ export default function MyActivityScreen({ navigation }) {
 
   const getStepIndex = (statusKlaim) => {
     switch (statusKlaim) {
-      case 'Pending': case 'Menunggu': return 0;
-      case 'Ditolak': return 1;
-      case 'Diterima': case 'Disetujui': return 2;
-      case 'Selesai': return 3;
+      case 'Pending': case 'Menunggu': return 0; // baru diajukan, hanya Diajukan aktif
+      case 'Ditolak': return 1;                  // ditolak di tahap Verifikasi
+      case 'Diterima': case 'Disetujui': return 2; // masuk tahap Serah terima
+      case 'Selesai': return 3;                  // semua tahap selesai
       default: return 0;
     }
+  };
+
+  const getClaimStageBadge = (statusKlaim) => {
+    if (statusKlaim === 'Ditolak') return { label: 'Ditolak', bg: '#FEE2E2', fg: '#DC2626' };
+    if (statusKlaim === 'Selesai') return { label: 'Selesai', bg: '#D1FAE5', fg: '#047857' };
+    if (statusKlaim === 'Diterima' || statusKlaim === 'Disetujui') return { label: 'Serah terima', bg: '#FEF3C7', fg: '#D97706' };
+    return { label: 'Verifikasi', bg: '#FEF3C7', fg: '#D97706' };
   };
 
   if (loading) {
@@ -401,6 +408,7 @@ export default function MyActivityScreen({ navigation }) {
                   submittedClaims.map((item) => {
                     const stepIndex = getStepIndex(item.status_klaim);
                     const isRejected = item.status_klaim === 'Ditolak';
+                    const stageBadge = getClaimStageBadge(item.status_klaim);
                     const photoUrl = formatPhotoUrl(item.foto_utama || item.foto_url);
                     const namaPenemu = item.nama_pengunggah || item.nama_penemu || 'Pengguna';
                     return (
@@ -423,23 +431,53 @@ export default function MyActivityScreen({ navigation }) {
                             <Text style={[styles.claimTitle, isDark && { color: colors.text }]} numberOfLines={1}>{item.judul}</Text>
                             <Text style={[styles.claimMeta, isDark && { color: colors.textSecondary }]}>Penemu: {namaPenemu}</Text>
                           </View>
-                          <View style={[styles.statusBadgePill, { backgroundColor: isRejected ? '#FEE2E2' : '#FEF3C7' }]}>
-                            <Text style={[styles.statusBadgeText, { color: isRejected ? '#DC2626' : '#D97706' }]}>{item.status_klaim}</Text>
+                          <View style={[styles.statusBadgePill, { backgroundColor: stageBadge.bg }]}>
+                            <Text style={[styles.statusBadgeText, { color: stageBadge.fg }]}>{stageBadge.label}</Text>
                           </View>
                         </View>
                         <View style={styles.stepperContainer}>
                           <View style={styles.stepperTrack}>
-                            <View style={[styles.stepBar, stepIndex >= 0 && (isRejected ? styles.stepBarRejected : styles.stepBarActive)]} />
-                            <View style={[styles.stepBar, stepIndex >= 1 && (isRejected ? styles.stepBarRejected : styles.stepBarActive)]} />
+                            {/* Tahap 1: Diajukan (hijau bila sudah diajukan) */}
+                            <View style={[styles.stepBar, styles.stepBarActive]} />
+                            {/* Tahap 2: Verifikasi (hijau aktif / merah bila ditolak / abu bila belum) */}
+                            <View style={[
+                              styles.stepBar,
+                              isRejected ? styles.stepBarRejected : (stepIndex >= 1 ? styles.stepBarActive : null),
+                            ]} />
+                            {/* Tahap 3: Serah terima */}
                             <View style={[styles.stepBar, stepIndex >= 2 && styles.stepBarActive]} />
+                            {/* Tahap 4: Selesai */}
                             <View style={[styles.stepBar, stepIndex >= 3 && styles.stepBarActive]} />
                           </View>
                           <View style={styles.stepLabelsRow}>
                             <Text style={styles.stepLabelActive}>Diajukan</Text>
-                            <Text style={stepIndex >= 1 ? styles.stepLabelActive : styles.stepLabelInactive}>Verifikasi</Text>
+                            <Text style={
+                              isRejected ? styles.stepLabelRejected :
+                              stepIndex >= 1 ? styles.stepLabelActive : styles.stepLabelInactive
+                            }>Verifikasi</Text>
                             <Text style={stepIndex >= 2 ? styles.stepLabelActive : styles.stepLabelInactive}>Serah terima</Text>
                             <Text style={stepIndex >= 3 ? styles.stepLabelActive : styles.stepLabelInactive}>Selesai</Text>
                           </View>
+                          {stepIndex === 2 && (
+                            <View style={styles.buktiIndicatorRow}>
+                              <Ionicons
+                                name={item.bukti_serah_terima ? 'checkmark-circle' : 'time-outline'}
+                                size={12}
+                                color={item.bukti_serah_terima ? '#047857' : '#D97706'}
+                              />
+                              <Text style={[
+                                styles.buktiIndicatorText,
+                                item.bukti_serah_terima ? { color: '#047857' } : { color: '#D97706' },
+                              ]}>
+                                {item.bukti_serah_terima
+                                  ? 'Bukti diunggah • Menunggu pemilik menyelesaikan'
+                                  : 'Menunggu bukti serah terima'}
+                              </Text>
+                            </View>
+                          )}
+                          {isRejected && (
+                            <Text style={styles.stepRejectedNote}>Klaim ditolak pada tahap verifikasi</Text>
+                          )}
                         </View>
                         <Text style={[styles.claimNoteText, isDark && { color: colors.textSecondary }]} numberOfLines={2}>{item.alasan_klaim}</Text>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: 8, gap: 4 }}>
@@ -722,4 +760,8 @@ const styles = StyleSheet.create({
   modalCancelButtonText: { fontSize: 14, fontWeight: '600', color: '#64748B' },
   modalSaveButton: { flex: 1.5, paddingVertical: 12, borderRadius: 999, backgroundColor: '#10B981', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
   modalSaveButtonText: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
+    buktiIndicatorRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 6 },
+  buktiIndicatorText: { fontSize: 11, fontWeight: '600' },
+  stepLabelRejected: { fontSize: 10, fontWeight: '700', color: '#DC2626' },
+  stepRejectedNote: { fontSize: 11, color: '#DC2626', fontStyle: 'italic', marginTop: 4 },
 });

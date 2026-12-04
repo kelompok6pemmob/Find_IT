@@ -51,7 +51,7 @@ router.post('/', upload.single('bukti'), async (req, res) => {
 router.get('/saya', async (req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT k.id_klaim, k.id_barang, k.alasan_klaim, k.bukti_kepemilikan,
+      `SELECT k.id_klaim, k.id_barang, k.alasan_klaim, k.bukti_kepemilikan, k.bukti_serah_terima,
               k.status_klaim, k.created_at AS waktu_klaim, k.updated_at,
               b.judul, b.deskripsi, b.lokasi, b.tanggal_kejadian, b.status AS status_barang,
               b.id_user AS id_pengunggah, u.nama AS nama_pengunggah, kat.nama_kategori,
@@ -157,6 +157,82 @@ router.patch('/:id/status', async (req, res) => {
       tipe: 'klaim', id_barang: k[0].id_barang, id_klaim: k[0].id_klaim,
     });
     res.json({ message: `Klaim ${status_klaim.toLowerCase()}${status_klaim === 'Diterima' ? ', status barang menjadi Dikembalikan' : ''}` });
+  } catch (e) {
+    await conn.rollback();
+    res.status(500).json({ message: e.message });
+  } finally { conn.release(); }
+});
+
+// GET /klaim/barang/:id_barang/serah-terima → info klaim tahap serah-terima untuk kedua pihak
+router.get('/barang/:id_barang/serah-terima', async (req, res) => {
+  try {
+    const me = req.user.id_user;
+    const [rows] = await pool.query(
+      `SELECT k.id_klaim, k.id_barang, k.id_user, k.status_klaim, k.bukti_serah_terima,
+              b.id_user AS id_pelapor
+       FROM klaim k JOIN barang b ON b.id_barang = k.id_barang
+       WHERE k.id_barang = ? AND k.status_klaim IN ('Diterima','Selesai')
+         AND (k.id_user = ? OR b.id_user = ?)
+       ORDER BY k.updated_at DESC LIMIT 1`,
+      [req.params.id_barang, me, me]);
+    if (!rows.length) return res.json({ klaim: null });
+    const r = rows[0];
+    res.json({
+      klaim: {
+        id_klaim: r.id_klaim, id_barang: r.id_barang,
+        status_klaim: r.status_klaim, bukti_serah_terima: r.bukti_serah_terima,
+        saya_pelapor: r.id_pelapor === me,
+      },
+    });
+  } catch (e) { res.status(500).json({ message: e.message }); }
+});
+
+// POST /klaim/:id/bukti-serah-terima → upload foto bukti (boleh kedua pihak)
+router.post('/:id/bukti-serah-terima', upload.single('bukti_serah_terima'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ message: 'File bukti wajib diisi' });
+    const [k] = await pool.query(
+      `SELECT k.*, b.id_user AS id_pelapor FROM klaim k JOIN barang b ON b.id_barang = k.id_barang WHERE k.id_klaim = ?`,
+      [req.params.id]);
+    if (!k.length) return res.status(404).json({ message: 'Klaim tidak ditemukan' });
+    const me = req.user.id_user;
+    if (me !== k[0].id_user && me !== k[0].id_pelapor)
+      return res.status(403).json({ message: 'Tidak berhak mengakses klaim ini' });
+    if (k[0].status_klaim !== 'Diterima')
+      return res.status(409).json({ message: 'Upload bukti hanya pada klaim berstatus Diterima' });
+    const url = `${req.protocol}://${req.get('host')}/uploads/${req.file.filename}`;
+    await pool.query('UPDATE klaim SET bukti_serah_terima = ? WHERE id_klaim = ?', [url, req.params.id]);
+    catatAudit(me, 'UPLOAD_BUKTI_SERAH_TERIMA', 'klaim', k[0].id_klaim);
+    res.json({ message: 'Bukti serah terima tersimpan', bukti_serah_terima: url });
+  } catch (e) { res.status(500).json({ message: e.message }); }
+});
+
+// PATCH /klaim/:id/selesai → hanya pemilik laporan; tutup klaim & room chat (riwayat tetap ada)
+router.patch('/:id/selesai', async (req, res) => {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [k] = await conn.query(
+      `SELECT k.*, b.id_user AS id_pelapor, b.judul FROM klaim k JOIN barang b ON b.id_barang = k.id_barang WHERE k.id_klaim = ? FOR UPDATE`,
+      [req.params.id]);
+    if (!k.length) { await conn.rollback(); return res.status(404).json({ message: 'Klaim tidak ditemukan' }); }
+    if (k[0].id_pelapor !== req.user.id_user) { await conn.rollback(); return res.status(403).json({ message: 'Hanya pemilik laporan yang bisa menyelesaikan serah terima' }); }
+    if (k[0].status_klaim !== 'Diterima') { await conn.rollback(); return res.status(409).json({ message: 'Klaim tidak dalam tahap serah terima' }); }
+    if (!k[0].bukti_serah_terima) { await conn.rollback(); return res.status(409).json({ message: 'Bukti serah terima belum diunggah' }); }
+
+    await conn.query("UPDATE klaim SET status_klaim = 'Selesai' WHERE id_klaim = ?", [req.params.id]);
+    await conn.query(
+      "UPDATE room_chat SET status_room = 'Selesai' WHERE id_barang = ? AND status_room = 'Aktif'",
+      [k[0].id_barang]);
+    await conn.commit();
+
+    catatAudit(req.user.id_user, 'SERAH_TERIMA_SELESAI', 'klaim', k[0].id_klaim);
+    await kirimNotifikasi({
+      id_user: k[0].id_user, judul: 'Serah terima selesai',
+      pesan: `Klaim "${k[0].judul}" ditandai Selesai oleh pemilik barang. Terima kasih!`,
+      tipe: 'klaim', id_barang: k[0].id_barang, id_klaim: k[0].id_klaim,
+    });
+    res.json({ message: 'Klaim selesai, percakapan ditutup' });
   } catch (e) {
     await conn.rollback();
     res.status(500).json({ message: e.message });

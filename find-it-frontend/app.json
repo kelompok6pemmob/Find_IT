@@ -41,6 +41,7 @@
     "plugins": [
       "expo-font",
       "expo-status-bar",
+      "@react-native-google-signin/google-signin",
       [
         "expo-notifications",
         {
@@ -69,7 +70,9 @@
           "photosPermission": "Find It membutuhkan akses galeri untuk mengunggah foto barang.",
           "cameraPermission": "Find It membutuhkan akses kamera untuk mengambil foto barang."
         }
-      ]
+      ],
+      "expo-web-browser",
+      "@react-native-google-signin/google-signin"
     ],
     "extra": {
       "eas": {

@@ -25,8 +25,8 @@ export default function AboutScreen({ navigation }) {
     setModalVisible(true);
   };
 
-  const handleOpenRepo = () => {
-    Linking.openURL('https://github.com/ersameiliana/Find_IT');
+    const handleOpenRepo = () => {
+    Linking.openURL('https://github.com/kelompok6pemmob/Find_IT');
   };
 
   return (

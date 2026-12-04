@@ -9,6 +9,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   getBarangDetail, formatPhotoUrl, formatKejadianDate,
   getWaktuUpload, getPostUploadTimes, openOrCreateRoom,
+  checkSavedItem, saveItem, unsaveItem,
 } from '../services/finditService';
 import { showCustomAlert } from '../context/AlertContext';
 import UserProfileAvatar from '../components/UserProfileAvatar';
@@ -31,6 +32,7 @@ export default function DetailItemScreen({ route, navigation }) {
   const [itemData, setItemData] = useState(paramItem || null);
   const [loading, setLoading] = useState(!paramItem && !!id_barang);
   const [isSaved, setIsSaved] = useState(false);
+  const [savingBookmark, setSavingBookmark] = useState(false);
   const [currentUserId, setCurrentUserId] = useState(null);
   const [currentUserName, setCurrentUserName] = useState('');
   const [currentUserPhoto, setCurrentUserPhoto] = useState(null);
@@ -54,6 +56,45 @@ export default function DetailItemScreen({ route, navigation }) {
     };
     checkCurrentUser();
   }, []);
+
+  // Sinkronkan status bookmark dari server setiap kali detail dibuka
+  useEffect(() => {
+    let mounted = true;
+    const checkSaved = async () => {
+      if (!id_barang) return;
+      try {
+        const res = await checkSavedItem(id_barang);
+        if (mounted) setIsSaved(Boolean(res?.saved));
+      } catch (e) {}
+    };
+    checkSaved();
+    return () => { mounted = false; };
+  }, [id_barang]);
+
+  const handleToggleBookmark = async () => {
+    if (!id_barang || savingBookmark) return;
+    setSavingBookmark(true);
+    const next = !isSaved;
+    setIsSaved(next); // optimistik
+    try {
+      if (next) await saveItem(id_barang);
+      else await unsaveItem(id_barang);
+      showCustomAlert({
+        title: next ? 'Tersimpan' : 'Dihapus',
+        message: next ? 'Ditambahkan ke bookmark.' : 'Dihapus dari bookmark.',
+        type: next ? 'success' : 'info',
+      });
+    } catch (err) {
+      setIsSaved(!next); // rollback bila gagal
+      showCustomAlert({
+        title: 'Gagal Memperbarui Bookmark',
+        message: err?.response?.data?.message || 'Periksa koneksi ke server.',
+        type: 'error',
+      });
+    } finally {
+      setSavingBookmark(false);
+    }
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -174,11 +215,8 @@ export default function DetailItemScreen({ route, navigation }) {
               <Ionicons name="arrow-back" size={20} color="#FFFFFF" />
             </TouchableOpacity>
             <View style={styles.rightButtons}>
-              <TouchableOpacity style={styles.circleButton} onPress={() => {
-                const next = !isSaved; setIsSaved(next);
-                showCustomAlert({ title: next ? 'Tersimpan' : 'Dihapus', message: next ? 'Ditambahkan ke bookmark.' : 'Dihapus dari bookmark.', type: next ? 'success' : 'info' });
-              }}>
-                <Feather name="bookmark" size={18} color={isSaved ? '#10B981' : '#FFFFFF'} />
+              <TouchableOpacity style={styles.circleButton} onPress={handleToggleBookmark}>
+                <Ionicons name={isSaved ? 'bookmark' : 'bookmark-outline'} size={18} color={isSaved ? '#34D399' : '#FFFFFF'} />
               </TouchableOpacity>
               <TouchableOpacity style={styles.circleButton} onPress={() => {
                 Share.share({ message: `[FindIt UINSA] ${activeItem.judul} di ${activeItem.lokasi}` });
@@ -242,14 +280,6 @@ export default function DetailItemScreen({ route, navigation }) {
               <Text style={[styles.specValue, isDark && { color: colors.text }]}>{photos.length} foto</Text>
             </View>
           </View>
-
-          {/* Arah Klaim Info */}
-          {activeItem.arah_klaim && (
-            <View style={[styles.infoBox, isDark && { backgroundColor: '#064E3B' }]}>
-              <Ionicons name="information-circle-outline" size={20} color="#047857" />
-              <Text style={[styles.infoBoxText, isDark && { color: '#A7F3D0' }]}>{activeItem.arah_klaim}</Text>
-            </View>
-          )}
 
           {/* Daftar Klaim (hanya muncul kalau user = owner) */}
           {isOwner && klaimList.length > 0 && (

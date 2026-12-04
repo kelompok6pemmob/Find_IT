@@ -74,8 +74,10 @@ export default function ReviewClaimScreen({ route, navigation }) {
     );
   }
 
-  const isPending = statusKlaim === 'Pending';
-  const isDiterima = statusKlaim === 'Diterima';
+  
+  const effectiveStatus = statusKlaim || 'Pending'; 
+  const isPending = effectiveStatus === 'Pending';
+  const isDiterima = effectiveStatus === 'Diterima';
 
   const bukaChatDenganPengklaim = () => {
     navigation.replace('DirectChat', {
@@ -208,7 +210,7 @@ export default function ReviewClaimScreen({ route, navigation }) {
           <View style={[styles.finalStatusBox, isDiterima ? styles.finalDiterima : styles.finalDitolak]}>
             <Ionicons name={isDiterima ? 'checkmark-circle' : 'close-circle'} size={24} color={isDiterima ? '#047857' : '#DC2626'} />
             <Text style={[styles.finalStatusText, isDiterima ? { color: '#047857' } : { color: '#DC2626' }]}>
-              Klaim telah {statusKlaim.toLowerCase()}
+              Klaim telah {effectiveStatus.toLowerCase()}
             </Text>
           </View>
         )}

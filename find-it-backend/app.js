@@ -10,6 +10,7 @@ import pesanRoutes from './routes/pesan.js';
 import notificationRoutes from './routes/notification.js';
 import akademikRoutes from './routes/akademik.js';
 import laporanKontenRoutes from './routes/laporanKonten.js';
+import savedRoutes from './routes/saved.js';
 
 const app = express();
 app.use(cors());
@@ -26,6 +27,7 @@ app.use('/pesan', pesanRoutes);
 app.use('/notifikasi', notificationRoutes);
 app.use('/akademik', akademikRoutes);
 app.use('/laporan-konten', laporanKontenRoutes);
+app.use('/saved', savedRoutes);
 
 app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ message: err.message });

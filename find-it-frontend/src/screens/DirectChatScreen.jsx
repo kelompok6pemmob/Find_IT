@@ -12,6 +12,7 @@ import { useTheme } from '../context/ThemeContext';
 import {
   openOrCreateRoom, getPesanByRoom, sendPesanKeRoom, sendPesanGambarKeRoom,
   markRoomAsRead, getChatRoomsSaya, formatPhotoUrl,
+  getKlaimSerahTerimaByBarang, uploadBuktiSerahTerima, selesaikanKlaim,
 } from '../services/finditService';
 import UserProfileAvatar from '../components/UserProfileAvatar';
 import MessageStatusIcon from '../components/MessageStatusIcon';
@@ -47,6 +48,12 @@ export default function DirectChatScreen({ navigation, route }) {
   const [sending, setSending] = useState(false);
   const [optimisticMessages, setOptimisticMessages] = useState([]);
   const scrollViewRef = useRef();
+  const [serahTerima, setSerahTerima] = useState(null);
+  const [popupSerahTerimaShown, setPopupSerahTerimaShown] = useState(false);
+  const [showUploadBukti, setShowUploadBukti] = useState(false);
+  const [buktiAsset, setBuktiAsset] = useState(null);
+  const [uploadingBukti, setUploadingBukti] = useState(false);
+  const [menyelesaikan, setMenyelesaikan] = useState(false);
 
   const activeItem = item || {
     id_barang: paramBarangId,
@@ -87,6 +94,95 @@ export default function DirectChatScreen({ navigation, route }) {
     };
     loadUser();
   }, []);
+
+  
+  // ============ REVISI #6: SERAH TERIMA ============
+  const fetchSerahTerima = async () => {
+    if (!activeItem?.id_barang || !currentUserId) return;
+    try {
+      const res = await getKlaimSerahTerimaByBarang(activeItem.id_barang);
+      setSerahTerima(res?.klaim || null);
+    } catch (e) {}
+  };
+
+  useEffect(() => {
+    fetchSerahTerima();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeItem.id_barang, currentUserId]);
+
+  useEffect(() => {
+    if (serahTerima && serahTerima.status_klaim === 'Diterima' && !popupSerahTerimaShown) {
+      setPopupSerahTerimaShown(true);
+      showCustomAlert({
+        title: 'Konfirmasi Serah Terima',
+        message: 'Apakah sudah melakukan serah terima?',
+        type: 'info',
+        buttons: [
+          { text: 'Belum', style: 'cancel' },
+          { text: 'Sudah', style: 'default', onPress: () => setShowUploadBukti(true) },
+        ],
+      });
+    }
+  }, [serahTerima, popupSerahTerimaShown]);
+
+  const handleUploadBukti = async () => {
+    if (!buktiAsset || !serahTerima) return;
+    setUploadingBukti(true);
+    try {
+      const formData = new FormData();
+      const ext = buktiAsset.uri.split('.').pop()?.toLowerCase() || 'jpg';
+      const mime = buktiAsset.mimeType || `image/${ext === 'jpg' ? 'jpeg' : ext}`;
+      formData.append('bukti_serah_terima', {
+        uri: Platform.OS === 'android' ? buktiAsset.uri : buktiAsset.uri.replace('file://', ''),
+        name: buktiAsset.fileName || `serah_terima_${Date.now()}.${ext}`,
+        type: mime,
+      });
+      await uploadBuktiSerahTerima(serahTerima.id_klaim, formData);
+      setShowUploadBukti(false);
+      setBuktiAsset(null);
+      showCustomAlert({
+        title: 'Bukti Terunggah',
+        message: serahTerima.saya_pelapor
+          ? 'Silakan tekan tombol Selesaikan untuk menutup serah terima.'
+          : 'Bukti tersimpan. Menunggu pemilik barang menyelesaikan serah terima.',
+        type: 'success',
+      });
+      await fetchSerahTerima();
+    } catch (e) {
+      showCustomAlert({ title: 'Gagal Mengunggah Bukti', message: e?.response?.data?.message || e?.message || 'Coba lagi.', type: 'error' });
+    } finally {
+      setUploadingBukti(false);
+    }
+  };
+
+  const handleSelesaikan = () => {
+    if (!serahTerima) return;
+    showCustomAlert({
+      title: 'Selesaikan Serah Terima?',
+      message: 'Status klaim akan menjadi Selesai dan percakapan ini ditutup. Riwayat pesan tetap tersimpan.',
+      type: 'warning',
+      buttons: [
+        { text: 'Batal', style: 'cancel' },
+        {
+          text: 'Selesaikan',
+          style: 'default',
+          onPress: async () => {
+            setMenyelesaikan(true);
+            try {
+              await selesaikanKlaim(serahTerima.id_klaim);
+              showCustomAlert({ title: 'Serah Terima Selesai', message: 'Klaim ditandai Selesai. Terima kasih sudah menggunakan FindIt!', type: 'success' });
+              await fetchSerahTerima();
+              await fetchMessages();
+            } catch (e) {
+              showCustomAlert({ title: 'Gagal Menyelesaikan', message: e?.response?.data?.message || e?.message || 'Coba lagi.', type: 'error' });
+            } finally {
+              setMenyelesaikan(false);
+            }
+          },
+        },
+      ],
+    });
+  };
 
   useEffect(() => {
     if (idRoom || !paramBarangId || !paramPenerimaId) return;
@@ -314,6 +410,72 @@ export default function DirectChatScreen({ navigation, route }) {
             </View>
           </TouchableOpacity>
 
+          {serahTerima && serahTerima.status_klaim === 'Diterima' && (
+            <View style={[styles.serahTerimaCard, isDark && { backgroundColor: colors.card, borderColor: colors.border }]}>
+              <View style={styles.serahTerimaHeadRow}>
+                <Ionicons name="hand-left-outline" size={18} color="#047857" />
+                <Text style={[styles.serahTerimaTitle, isDark && { color: colors.text }]} numberOfLines={2}>
+                  {serahTerima.bukti_serah_terima
+                    ? (serahTerima.saya_pelapor
+                        ? 'Bukti serah terima sudah diunggah. Selesaikan serah terima.'
+                        : 'Bukti sudah diunggah. Menunggu pemilik barang menyelesaikan.')
+                    : 'Apakah sudah melakukan serah terima?'}
+                </Text>
+              </View>
+              {!serahTerima.bukti_serah_terima && !showUploadBukti && (
+                <View style={styles.serahTerimaBtnRow}>
+                  <TouchableOpacity style={styles.serahTerimaBtnPrimary} onPress={() => setShowUploadBukti(true)}>
+                    <Text style={styles.serahTerimaBtnPrimaryText}>Sudah</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.serahTerimaBtnGhost} onPress={() => setShowUploadBukti(false)}>
+                    <Text style={styles.serahTerimaBtnGhostText}>Belum</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+              {showUploadBukti && !serahTerima.bukti_serah_terima && (
+                <View style={styles.serahTerimaUploadBox}>
+                  <TouchableOpacity
+                    style={styles.serahTerimaPickBtn}
+                    onPress={async () => {
+                      const asset = await pickImageWithActionSheet({ title: 'Foto Bukti Serah Terima' });
+                      if (asset) setBuktiAsset(asset);
+                    }}
+                  >
+                    <Feather name="camera" size={16} color="#047857" />
+                    <Text style={styles.serahTerimaPickText}>{buktiAsset ? 'Ganti Foto Bukti' : 'Pilih Foto Bukti'}</Text>
+                  </TouchableOpacity>
+                  {buktiAsset ? <Image source={{ uri: buktiAsset.uri }} style={styles.serahTerimaPreview} /> : null}
+                  <TouchableOpacity
+                    style={[styles.serahTerimaUploadBtn, (!buktiAsset || uploadingBukti) && { opacity: 0.5 }]}
+                    disabled={!buktiAsset || uploadingBukti}
+                    onPress={handleUploadBukti}
+                  >
+                    {uploadingBukti ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.serahTerimaUploadText}>Unggah Bukti</Text>}
+                  </TouchableOpacity>
+                </View>
+              )}
+              {serahTerima.bukti_serah_terima ? (
+                <Image source={{ uri: formatPhotoUrl(serahTerima.bukti_serah_terima) }} style={styles.serahTerimaBuktiImg} />
+              ) : null}
+              {serahTerima.bukti_serah_terima && serahTerima.saya_pelapor ? (
+                <TouchableOpacity
+                  style={[styles.serahTerimaFinishBtn, menyelesaikan && { opacity: 0.6 }]}
+                  disabled={menyelesaikan}
+                  onPress={handleSelesaikan}
+                >
+                  <Ionicons name="checkmark-circle" size={16} color="#FFFFFF" />
+                  <Text style={styles.serahTerimaFinishText}>Selesaikan</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          )}
+          {serahTerima && serahTerima.status_klaim === 'Selesai' && (
+            <View style={[styles.serahTerimaDoneCard, isDark && { backgroundColor: '#064E3B' }]}>
+              <Ionicons name="checkmark-circle" size={18} color="#34D399" />
+              <Text style={[styles.serahTerimaDoneText, isDark && { color: '#A7F3D0' }]}>Serah terima selesai. Klaim ditutup.</Text>
+            </View>
+          )}
+
           {messagesList.length === 0 && optimisticMessages.length === 0 ? (
             <View style={styles.emptyChatBox}>
               <Ionicons name="chatbubbles-outline" size={36} color="#CBD5E1" />
@@ -459,4 +621,23 @@ const styles = StyleSheet.create({
   attachmentButton: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#F8FAFC', alignItems: 'center', justifyContent: 'center' },
   chatInput: { flex: 1, backgroundColor: '#F1F5F9', borderRadius: 999, paddingHorizontal: 16, height: 42, fontSize: 14, color: '#0F172A' },
   sendButton: { width: 42, height: 42, borderRadius: 21, backgroundColor: '#10B981', alignItems: 'center', justifyContent: 'center' },
+  serahTerimaCard: { backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', borderRadius: 16, padding: 12, marginBottom: 12, gap: 10 },
+  serahTerimaHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  serahTerimaTitle: { flex: 1, fontSize: 13, fontWeight: '700', color: '#047857' },
+  serahTerimaBtnRow: { flexDirection: 'row', gap: 8 },
+  serahTerimaBtnPrimary: { backgroundColor: '#10B981', paddingHorizontal: 18, paddingVertical: 8, borderRadius: 999 },
+  serahTerimaBtnPrimaryText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  serahTerimaBtnGhost: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: '#A7F3D0' },
+  serahTerimaBtnGhostText: { color: '#047857', fontSize: 13, fontWeight: '600' },
+  serahTerimaUploadBox: { gap: 8 },
+  serahTerimaPickBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#A7F3D0', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
+  serahTerimaPickText: { color: '#047857', fontSize: 12, fontWeight: '600' },
+  serahTerimaPreview: { width: 120, height: 90, borderRadius: 10 },
+  serahTerimaUploadBtn: { backgroundColor: '#10B981', alignItems: 'center', justifyContent: 'center', paddingVertical: 10, borderRadius: 999 },
+  serahTerimaUploadText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  serahTerimaBuktiImg: { width: 140, height: 105, borderRadius: 10 },
+  serahTerimaFinishBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, backgroundColor: '#047857', paddingVertical: 10, borderRadius: 999 },
+  serahTerimaFinishText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  serahTerimaDoneCard: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#D1FAE5', borderRadius: 16, padding: 12, marginBottom: 12 },
+  serahTerimaDoneText: { fontSize: 12, fontWeight: '600', color: '#047857' },
 });

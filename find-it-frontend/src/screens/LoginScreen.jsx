@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -16,7 +16,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons, Feather } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { loginUser } from '../services/finditService';
+import { googleLogin, loginUser } from '../services/finditService';
+import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
+
+// Web Client ID (OAuth client Web TANPA redirect URI) — audience idToken
+const GOOGLE_WEB_CLIENT_ID = '1033610879904-54elr37ajc9s7ehogiabl9dfkrkpd8r6.apps.googleusercontent.com';
+
+GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID });
+
 import { registerForPushNotifications, unregisterPushToken } from '../services/notificationService';
 import { showCustomAlert } from '../context/AlertContext';
 import { useTheme } from '../context/ThemeContext';
@@ -165,6 +172,70 @@ export default function LoginScreen({ navigation }) {
     }
   };
 
+  // Login Google native (Play Services) → kirim profil ke backend
+  const handleGoogleSignIn = async () => {
+    if (loading) return;
+    setLoading(true);
+    try {
+      // Paksa account chooser muncul setiap kali (mis. setelah logout)
+      try { await GoogleSignin.signOut(); } catch (e) {}
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      const result = await GoogleSignin.signIn();
+      const info = result?.data ?? result;
+      const u = info?.user ?? info;
+      if (!u?.email) throw new Error('Profil Google tidak lengkap');
+
+      const auth = await googleLogin({
+        google_id: u.id,
+        email: u.email,
+        nama: u.name || [u.givenName, u.familyName].filter(Boolean).join(' ') || u.email.split('@')[0],
+        foto_profil: u.photo || null,
+      });
+      if (!auth?.token) throw new Error('Sesi dari server tidak valid');
+
+      await AsyncStorage.setItem('user_token', auth.token);
+
+      const targetEmail = (auth.user?.email || u.email).toLowerCase().trim();
+      let vaultedProfile = {};
+      try {
+        const vaultRaw = await AsyncStorage.getItem('user_profiles_vault');
+        const vault = vaultRaw ? JSON.parse(vaultRaw) : {};
+        vaultedProfile =
+          vault[targetEmail] ||
+          (auth.user?.id_user ? vault[`id_${auth.user.id_user}`] : null) ||
+          {};
+      } catch (eVault) {}
+
+      const mergedUser = {
+        ...vaultedProfile,
+        ...auth.user,
+        nama: vaultedProfile.nama || auth.user?.nama || u.name || 'Mahasiswa UINSA',
+        fakultas: vaultedProfile.fakultas || 'Fak. Sains dan Teknologi',
+        prodi: vaultedProfile.prodi || 'Sistem Informasi',
+        telepon: vaultedProfile.telepon || '',
+        foto_profil: vaultedProfile.foto_profil || auth.user?.foto_profil || u.photo || null,
+      };
+      await AsyncStorage.setItem('user_data', JSON.stringify(mergedUser));
+
+      registerForPushNotifications().catch(() => {});
+      navigation.reset({ index: 0, routes: [{ name: 'MainTabs' }] });
+    } catch (error) {
+      if (error?.code === statusCodes.SIGN_IN_CANCELLED) {
+        // user menutup dialog Google — sengaja diabaikan
+      } else if (error?.code === statusCodes.IN_PROGRESS) {
+        showCustomAlert({ title: 'Proses Login Sedang Berjalan', message: 'Tunggu sebentar lalu coba lagi.', type: 'warning' });
+      } else {
+        showCustomAlert({
+          title: 'Login Google Gagal',
+          message: error?.response?.data?.message || error?.message || 'Periksa koneksi internet dan layanan Google Play.',
+          type: 'error',
+        });
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // Handler Bypass Langsung ke Dashboard
   const handleBypass = async () => {
     const dummyEmail = 'nadia.azzh@uinsa.ac.id';
@@ -303,7 +374,8 @@ export default function LoginScreen({ navigation }) {
               },
             ]}
             activeOpacity={0.8}
-            onPress={handleBypass}
+            onPress={handleGoogleSignIn}
+            disabled={loading}
           >
             <Image
               source={require('../../assets/google.png')}
